@@ -1,104 +1,211 @@
-export interface SeriesLine {
-  label: string;
-  color: string;
-  points: { ts: string; value: number }[];
+import { html, show, type Html } from "./dom";
+import { axisTicks, colorSlots, segments, type Series } from "./series";
+
+export interface ChartData {
+  /** Every series of this chart, before filters. Decides the colours. */
+  allKeys: string[];
+  series: Series[];
+  unit: string;
+  range: [low: number, high: number];
+  limits: { label: string; value: number }[];
+  windowSec: number;
+  /** The right edge: when the monitor sent this data. */
+  end: Date;
+  incomplete: boolean;
 }
 
-export function renderLineChartSvg(
-  series: SeriesLine[],
-  opts: {
-    yMin: number;
-    yMax: number;
-    unit: string;
-    threshold?: { value: number; label: string; color: string };
+const HEIGHT = 200;
+const MARGIN = { left: 46, right: 12, top: 14, bottom: 24 };
+const TOOLTIP_ROWS = 10;
+
+const drawn = new WeakMap<HTMLElement, ChartData>();
+const resized = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const data = drawn.get(target as HTMLElement);
+    if (data) draw(target as HTMLElement, data);
   }
-): string {
-  const width = 520;
-  const height = 185;
-  const left = 40;
-  const right = 496;
-  const top = 16;
-  const bottom = 156;
+});
 
-  const allTs = series.flatMap((s) => s.points.map((p) => Date.parse(p.ts))).filter(Number.isFinite);
-  if (allTs.length === 0) {
-    return `<div class="empty-state">Waiting for historical samples...</div>`;
+/** Draws a line chart that fills the width of `el`. */
+export function drawChart(el: HTMLElement, data: ChartData): void {
+  if (!drawn.has(el)) {
+    resized.observe(el);
+    el.addEventListener("pointermove", (e) => point(el, e.clientX));
+    el.addEventListener("pointerleave", () => point(el, null));
+    el.addEventListener("keydown", (e) => step(el, e));
+    el.addEventListener("focusout", () => point(el, null));
   }
+  drawn.set(el, data);
+  draw(el, data);
+}
 
-  const minT = Math.min(...allTs);
-  const maxT = Math.max(minT + 1000, Math.max(...allTs));
-  const ySpan = Math.max(1, opts.yMax - opts.yMin);
+function color(slot: number | null | undefined): string {
+  return slot == null ? "var(--series-rest)" : `var(--series-${slot + 1})`;
+}
 
-  const mapX = (t: number) => left + ((t - minT) / (maxT - minT)) * (right - left);
-  const mapY = (v: number) => {
-    const clamped = Math.max(opts.yMin, Math.min(opts.yMax, v));
-    return bottom - ((clamped - opts.yMin) / ySpan) * (bottom - top);
+function scales(el: HTMLElement, data: ChartData) {
+  const width = Math.max(280, el.clientWidth);
+  const values = data.series.flatMap((s) => s.points.flatMap((p) => [p.min, p.max]));
+  const limits = data.limits.map((l) => l.value);
+  const ticks = axisTicks([...values, ...limits], ...data.range);
+  const [low, high] = [ticks[0], ticks[ticks.length - 1]];
+  const [right, bottom] = [width - MARGIN.right, HEIGHT - MARGIN.bottom];
+  const start = data.end.getTime() - data.windowSec * 1000;
+  return {
+    width,
+    right,
+    bottom,
+    ticks,
+    start,
+    x: (ms: number) =>
+      MARGIN.left + ((ms - start) / (data.windowSec * 1000)) * (right - MARGIN.left),
+    y: (value: number) => bottom - ((value - low) / (high - low)) * (bottom - MARGIN.top),
   };
-
-  const gridLines: string[] = [];
-  for (let i = 0; i <= 4; i++) {
-    const val = opts.yMin + (ySpan * i) / 4;
-    const y = mapY(val);
-    gridLines.push(
-      `<line x1="${left}" y1="${y.toFixed(1)}" x2="${right}" y2="${y.toFixed(1)}" stroke="#262a33" stroke-width="1"/>` +
-        `<text x="${left - 6}" y="${(y + 3.5).toFixed(1)}" fill="#8e929e" font-size="10" text-anchor="end">${Math.round(val)}${opts.unit}</text>`
-    );
-  }
-
-  const xTicks: string[] = [];
-  for (let i = 0; i <= 3; i++) {
-    const t = minT + ((maxT - minT) * i) / 3;
-    const x = mapX(t);
-    const d = new Date(t);
-    const lbl = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    xTicks.push(
-      `<text x="${x.toFixed(1)}" y="176" fill="#8e929e" font-size="10" text-anchor="middle">${lbl}</text>`
-    );
-  }
-
-  let thrHtml = "";
-  if (opts.threshold && opts.threshold.value >= opts.yMin && opts.threshold.value <= opts.yMax) {
-    const ty = mapY(opts.threshold.value);
-    thrHtml =
-      `<rect x="${left}" y="${top}" width="${right - left}" height="${Math.max(0, ty - top).toFixed(1)}" fill="rgba(242,73,92,0.08)"/>` +
-      `<line x1="${left}" y1="${ty.toFixed(1)}" x2="${right}" y2="${ty.toFixed(1)}" stroke="${opts.threshold.color}" stroke-width="1.2" stroke-dasharray="5,4"/>` +
-      `<text x="${left + 8}" y="${Math.max(top + 11, ty - 5).toFixed(1)}" fill="${opts.threshold.color}" font-size="10" font-weight="600">${opts.threshold.label}</text>`;
-  }
-
-  const polylines = series
-    .filter((s) => s.points.length > 0)
-    .map((s) => {
-      const pts = s.points
-        .map((p) => `${mapX(Date.parse(p.ts)).toFixed(1)},${mapY(p.value).toFixed(1)}`)
-        .join(" ");
-      return `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts}"/>`;
-    })
-    .join("");
-
-  const legend = series
-    .filter((s) => s.points.length > 0)
-    .map((s) => {
-      const latest = s.points[s.points.length - 1]?.value;
-      const valText = latest !== undefined ? ` ${latest.toFixed(1)}${opts.unit}` : "";
-      return `<span><span class="legend-dot" style="background:${s.color}"></span>${escapeHtml(s.label)}${valText}</span>`;
-    })
-    .join("");
-
-  return `
-    <svg viewBox="0 0 ${width} ${height}" style="width:100%;height:185px;display:block;">
-      ${gridLines.join("")}
-      ${xTicks.join("")}
-      ${thrHtml}
-      ${polylines}
-    </svg>
-    <div class="chart-legend">${legend}</div>
-  `;
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function draw(el: HTMLElement, data: ChartData): void {
+  const withData = data.series.filter((s) => s.points.length > 0);
+  if (withData.length === 0) {
+    show(el, html`<div class="empty-state">No readings in this period.</div>`);
+    return;
+  }
+  const { width, right, bottom, ticks, start, x, y } = scales(el, data);
+  const slots = colorSlots(data.allKeys, withData.map((s) => s.key));
+  const px = (n: number) => n.toFixed(1);
+
+  const grid = ticks.map(
+    (value) => html`<line class="grid" x1="${MARGIN.left}" x2="${right}" y1="${px(y(value))}" y2="${px(y(value))}"/>
+      <text x="${MARGIN.left - 6}" y="${px(y(value) + 3.5)}" text-anchor="end">${value}${data.unit}</text>`
+  );
+  const dates = [0, 1, 2, 3].map((i) => {
+    const at = start + (data.windowSec * 1000 * i) / 3;
+    const anchor = i === 0 ? "start" : i === 3 ? "end" : "middle";
+    return html`<text x="${px(x(at))}" y="${HEIGHT - 6}" text-anchor="${anchor}">${tick(at, data.windowSec)}</text>`;
+  });
+  // The higher limit is named above its line and the lower one below, so they never meet.
+  const limits = [...data.limits]
+    .sort((a, b) => b.value - a.value)
+    .map(({ label, value }, i) => html`<line class="limit" x1="${MARGIN.left}" x2="${right}" y1="${px(y(value))}" y2="${px(y(value))}"/>
+      <text class="limit-label" x="${MARGIN.left + 4}" y="${px(y(value) + (i === 0 ? -4 : 13))}">${label} ${value}${data.unit}</text>`);
+  // Grey lines go first, so the coloured ones are drawn over them.
+  const order = [...withData].sort((a, b) => Number(slots.get(b.key) === null) - Number(slots.get(a.key) === null));
+  const lines = order.map((s) =>
+    segments(s.points, s.bucketSec).map((part) => {
+      const at = (p: { ts: string }, v: number) => `${px(x(Date.parse(p.ts)))},${px(y(v))}`;
+      const stroke = color(slots.get(s.key));
+      if (part.length === 1) {
+        const [cx, cy] = at(part[0], part[0].value).split(",");
+        return html`<circle cx="${cx}" cy="${cy}" r="2" style="fill:${stroke}"/>`;
+      }
+      // The spread within each bucket shows spikes that the average line hides.
+      const edge = [
+        ...part.map((p) => at(p, p.max)),
+        ...[...part].reverse().map((p) => at(p, p.min)),
+      ];
+      return html`${withData.length <= 3 && html`<polygon class="spread" points="${edge.join(" ")}" style="fill:${stroke}"/>`}
+        <polyline class="series" points="${part.map((p) => at(p, p.value)).join(" ")}" style="stroke:${stroke}"/>`;
+    })
+  );
+
+  const named = withData.filter((s) => slots.get(s.key) !== null);
+  const rest = withData.length - named.length;
+  show(
+    el,
+    html`<svg width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" tabindex="0" role="img"
+        data-key="chart" aria-label="Line chart. Use the left and right arrow keys to read values.">
+        ${grid}${dates}${limits}${lines}
+        <line class="crosshair" y1="${MARGIN.top}" y2="${bottom}" hidden/>
+      </svg>
+      <div class="tooltip" hidden></div>
+      <div class="legend-wrap">
+        <table class="legend">
+          <thead><tr><th></th><th>Latest</th><th>Highest</th></tr></thead>
+          <tbody>
+            ${named.map((s) => {
+              const latest = s.points[s.points.length - 1];
+              const highest = Math.max(...s.points.map((p) => p.max));
+              return html`<tr>
+                <td><span class="line-key" style="background:${color(slots.get(s.key))}"></span>${s.label}</td>
+                <td>${latest.value.toFixed(0)}${data.unit}</td>
+                <td>${highest.toFixed(0)}${data.unit}</td>
+              </tr>`;
+            })}
+          </tbody>
+        </table>
+      </div>
+      ${rest > 0 && html`<p class="note">${rest} more in grey. Point at the chart to read them, or choose a host.</p>`}
+      ${data.incomplete && html`<p class="note">Some of the history could not be loaded.</p>`}`
+  );
+}
+
+function tick(ms: number, windowSec: number): string {
+  const date = new Date(ms);
+  return windowSec > 86400
+    ? date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+    : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Moves the crosshair to the reading time nearest to `clientX`, or hides it. */
+function point(el: HTMLElement, clientX: number | null): void {
+  const data = drawn.get(el);
+  const svg = el.querySelector("svg");
+  const crosshair = el.querySelector<SVGLineElement>(".crosshair");
+  const tooltip = el.querySelector<HTMLElement>(".tooltip");
+  if (!data || !svg || !crosshair || !tooltip) return;
+
+  const { x, right } = scales(el, data);
+  const times = data.series.flatMap((s) => s.points.map((p) => Date.parse(p.ts)));
+  const wanted = clientX === null ? null : clientX - svg.getBoundingClientRect().left;
+  const inside = wanted !== null && wanted >= MARGIN.left - 8 && wanted <= right + 8;
+  crosshair.toggleAttribute("hidden", !inside);
+  tooltip.hidden = !inside;
+  if (wanted === null || !inside) {
+    delete el.dataset.at;
+    return;
+  }
+
+  const at = times.reduce((a, b) => (Math.abs(x(b) - wanted) < Math.abs(x(a) - wanted) ? b : a));
+  el.dataset.at = String(at);
+  crosshair.setAttribute("x1", x(at).toFixed(1));
+  crosshair.setAttribute("x2", x(at).toFixed(1));
+
+  const withData = data.series.filter((s) => s.points.length > 0);
+  const slots = colorSlots(data.allKeys, withData.map((s) => s.key));
+  const rows = withData
+    .flatMap((s) => {
+      const p = s.points.find((p) => Math.abs(Date.parse(p.ts) - at) < s.bucketSec * 500);
+      return p ? [{ s, p }] : [];
+    })
+    .sort((a, b) => b.p.max - a.p.max);
+  show(
+    tooltip,
+    html`<div class="note">${new Date(at).toLocaleString()}</div>
+      ${rows.slice(0, TOOLTIP_ROWS).map(({ s, p }) => {
+        const spike = p.max - p.value >= 1 && html` <span class="note">max ${p.max.toFixed(1)}</span>`;
+        return html`<div><span class="line-key" style="background:${color(slots.get(s.key))}"></span>
+          <strong>${p.value.toFixed(1)}${data.unit}</strong> ${s.label}${spike}</div>`;
+      })}
+      ${rows.length > TOOLTIP_ROWS && html`<div class="note">${rows.length - TOOLTIP_ROWS} more</div>`}`
+  );
+  const left = x(at) + 14;
+  const flip = left + tooltip.offsetWidth > el.clientWidth;
+  tooltip.style.left = `${flip ? Math.max(0, x(at) - tooltip.offsetWidth - 14) : left}px`;
+}
+
+function step(el: HTMLElement, event: KeyboardEvent): void {
+  const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  const data = drawn.get(el);
+  const svg = el.querySelector("svg");
+  if (!direction || !data || !svg) return;
+  event.preventDefault();
+  const all = data.series.flatMap((s) => s.points.map((p) => Date.parse(p.ts)));
+  const times = [...new Set(all)].sort((a, b) => a - b);
+  const current = times.indexOf(Number(el.dataset.at));
+  const next = current === -1 ? times.length - 1 : current + direction;
+  const at = times[Math.min(times.length - 1, Math.max(0, next))];
+  if (at !== undefined) point(el, svg.getBoundingClientRect().left + scales(el, data).x(at));
+}
+
+export function chartHolder(id: string): Html {
+  return html`<div class="chart-wrap" id="${id}"><div class="empty-state">Loading history…</div></div>`;
 }

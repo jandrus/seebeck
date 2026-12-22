@@ -1,0 +1,182 @@
+import { requireAccount } from "./account";
+import { api, ApiError } from "./api";
+import { byId, errorText, flag, html, show, type Html } from "./dom";
+import { duration } from "./format";
+import { can, mayView, state, type ViewId } from "./state";
+import type { View } from "./view";
+import { agents } from "./views/agents";
+import { alerts } from "./views/alerts";
+import { dashboard } from "./views/dashboard";
+import { openTab, settings, type SettingsTab } from "./views/settings";
+import { usersView } from "./views/users";
+
+export const VIEWS: Record<ViewId, View> = { dashboard, alerts, settings, users: usersView, agents };
+
+export const currentView = (): View => VIEWS[state.view];
+
+// ---- Address bar ---------------------------------------------------------
+
+export function readAddress(): void {
+  const query = new URLSearchParams(location.search);
+  const view = query.get("view") ?? "dashboard";
+  state.view = view in VIEWS ? (view as ViewId) : "dashboard";
+  // Telegram messages link to /?host=name.
+  state.host = query.get("host");
+}
+
+function writeAddress(): void {
+  const query = new URLSearchParams();
+  if (state.view !== "dashboard") query.set("view", state.view);
+  if (state.host !== null) query.set("host", state.host);
+  history.pushState(null, "", query.size ? `/?${query}` : "/");
+}
+
+export async function showView(view: ViewId, tab?: SettingsTab): Promise<void> {
+  if (tab) openTab(tab);
+  state.view = view;
+  writeAddress();
+  redrawView();
+  await refresh();
+}
+
+export function chooseHost(host: string | null): Promise<void> {
+  state.host = host;
+  writeAddress();
+  return refresh();
+}
+
+// ---- Drawing -------------------------------------------------------------
+
+/** What the frame on the page was drawn for. Another account may see other forms. */
+let drawn = { view: "", audience: "", signedIn: false };
+
+function audience(): string {
+  const user = state.auth?.user;
+  if (!mayView()) return "nobody";
+  return user ? `${user.id} ${user.role} ${JSON.stringify(user.permissions)}` : "anonymous";
+}
+
+/** Draws the whole view again. Only call this when nothing typed can be lost. */
+export function redrawView(): void {
+  drawn = { view: state.view, audience: audience(), signedIn: !!state.auth?.user };
+  byId("view").innerHTML = mayView() ? currentView().frame().text : "";
+  document.title = `${currentView().title} · Seebeck`;
+  draw();
+}
+
+function draw(): void {
+  show(byId("rail"), rail());
+  show(byId("topbar"), topbar());
+  show(byId("banner"), banner());
+  const view = currentView();
+  for (const el of byId("view").querySelectorAll<HTMLElement>("[data-live]")) {
+    const part = view.live?.[el.dataset.live!];
+    if (part) show(el, part());
+  }
+  if (byId("view").childElementCount > 0) view.drawn?.();
+}
+
+const ICONS: Record<ViewId, [label: string, icon: Html]> = {
+  dashboard: ["Dashboard", html`<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>`],
+  alerts: ["Alerts and silences", html`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`],
+  settings: ["Settings", html`<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="7" cy="18" r="2.2"/>`],
+  users: ["Users", html`<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`],
+  agents: ["Scripts and agents", html`<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>`],
+};
+
+function rail(): Html {
+  const firing = state.summary?.counts.firing_alerts ?? 0;
+  const views = (Object.keys(ICONS) as ViewId[]).filter((v) => v !== "users" || can("manage_users"));
+  return html`${views.map((id) => {
+    const [label, icon] = ICONS[id];
+    const current = state.view === id;
+    return html`<button class="rail-btn ${current && "active"}" data-action="view" data-view="${id}" data-key="view-${id}"
+      title="${label}" aria-label="${label}" aria-current="${current ? "page" : "false"}">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${icon}</svg>
+      ${id === "alerts" && firing > 0 && html`<span class="rail-badge">${firing}</span>`}
+    </button>`;
+  })}`;
+}
+
+function topbar(): Html {
+  const user = state.auth?.user;
+  return html`<div class="breadcrumbs"><strong>Seebeck</strong><span>/</span><h1>${currentView().title}</h1></div>
+    <div class="topbar-right">
+      <select class="ctrl" aria-label="Refresh" data-change="refreshEvery" data-key="refreshEvery">
+        ${[5, 10, 30, 0].map((sec) => html`<option value="${sec}"${flag("selected", state.refreshSec === sec)}>${sec ? `↻ ${sec} s` : "Paused"}</option>`)}
+      </select>
+      <button class="btn" data-action="refresh" data-key="refresh">Refresh</button>
+      ${
+        user
+          ? html`<span class="tag-pill">${user.username} (${user.role})</span>
+              <button class="btn" data-action="changePassword" data-key="password">Change password</button>
+              <button class="btn" data-action="signOut" data-key="signout">Sign out</button>`
+          : state.auth?.has_users && html`<button class="btn primary" data-action="signIn" data-key="signin">Sign in</button>`
+      }
+    </div>`;
+}
+
+/** Problems that make everything else on the page less reliable. */
+function banner(): Html {
+  const lines: Html[] = [];
+  if (state.failure) {
+    const age = state.updatedAt && (Date.now() - state.updatedAt.getTime()) / 1000;
+    lines.push(
+      html`<strong>${state.failure}.</strong> ${age !== null && `What you see is ${duration(age)} old.`} Trying again.`
+    );
+  }
+  for (const p of state.summary?.problems ?? []) lines.push(html`<strong>Monitor problem:</strong> ${p.message}`);
+  return html`${lines.map((line) => html`<div class="banner" role="alert">${line}</div>`)}`;
+}
+
+// ---- Loading -------------------------------------------------------------
+
+async function load(): Promise<void> {
+  try {
+    state.auth = await api.authStatus();
+    if (mayView()) {
+      [state.summary, state.gpus, state.silences, state.settings] = await Promise.all([
+        api.summary(),
+        api.gpus(),
+        api.silences(),
+        state.auth.authenticated ? api.settings() : {},
+      ]);
+      await currentView().load?.();
+    }
+    state.failure = null;
+    state.updatedAt = new Date();
+  } catch (e) {
+    state.failure = e instanceof ApiError && e.status === 401 ? null : errorText(e);
+  }
+}
+
+let queue: Promise<void> = Promise.resolve();
+
+/**
+ * Loads the data and draws the live parts. Calls run one after another, so what is
+ * drawn after a change always includes that change.
+ */
+export function refresh(): Promise<void> {
+  queue = queue.then(async () => {
+    await load();
+    // Losing the session must not throw away a half-filled form.
+    const sessionLost = drawn.signedIn && !state.auth?.authenticated;
+    const sameFrame = drawn.view === state.view && (drawn.audience === audience() || sessionLost);
+    if (sameFrame) draw();
+    else redrawView();
+    void requireAccount();
+  });
+  return queue;
+}
+
+let timer = 0;
+
+/** Refreshes now and then every `refreshSec` seconds while the page is visible. */
+export async function keepFresh(): Promise<void> {
+  clearTimeout(timer);
+  if (!document.hidden) await refresh();
+  clearTimeout(timer);
+  if (state.refreshSec > 0) {
+    timer = window.setTimeout(() => void keepFresh(), state.refreshSec * 1000);
+  }
+}

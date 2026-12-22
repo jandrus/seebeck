@@ -1,0 +1,117 @@
+import type { AlarmPolicy, AlarmPolicyOverride, ThresholdPair } from "./protocol.gen";
+
+type Key<T> = { [K in keyof AlarmPolicy]: AlarmPolicy[K] extends T ? K : never }[keyof AlarmPolicy];
+
+/** Rules with a warning and a critical level. */
+export const LEVEL_RULES: { key: Key<ThresholdPair>; title: string; unit: string }[] = [
+  { key: "cpu_temp", title: "CPU temperature", unit: "°C" },
+  { key: "gpu_temp", title: "GPU temperature", unit: "°C" },
+  { key: "gpu_hotspot_temp", title: "AMD GPU hotspot", unit: "°C" },
+  { key: "cpu_usage_pct", title: "CPU use", unit: "%" },
+  { key: "memory_usage_pct", title: "Memory use", unit: "%" },
+  { key: "gpu_vram_pct", title: "GPU VRAM use", unit: "%" },
+  { key: "gpu_usage_high_pct", title: "GPU use high", unit: "%" },
+];
+
+/** Every other rule. */
+export const OTHER_RULES: {
+  title: string;
+  enabled?: Key<boolean>;
+  note?: string;
+  fields: { key: Key<number>; label: string; decimals?: boolean }[];
+}[] = [
+  {
+    title: "Host offline",
+    enabled: "offline_enabled",
+    fields: [
+      { key: "offline_after_failures", label: "Failed polls" },
+      { key: "offline_after_sec", label: "Or silent for (s)" },
+    ],
+  },
+  {
+    title: "Stale readings",
+    enabled: "stale_telemetry_enabled",
+    note: "The host answers, but its readings stopped changing or arrive slowly.",
+    fields: [
+      { key: "stale_after_sec", label: "Stale after (s)" },
+      { key: "high_latency_ms", label: "Slow answer (ms)" },
+    ],
+  },
+  {
+    title: "Sensor errors",
+    enabled: "sensor_error_enabled",
+    fields: [{ key: "sensor_error_for_sec", label: "For (s)" }],
+  },
+  {
+    title: "Missing hardware",
+    enabled: "hardware_drop_enabled",
+    note: "A GPU or CPU temperature sensor that was seen before is gone.",
+    fields: [],
+  },
+  {
+    title: "GPU unexpectedly idle",
+    enabled: "gpu_usage_idle_enabled",
+    fields: [
+      { key: "gpu_usage_idle_below_pct", label: "Below (%)", decimals: true },
+      { key: "gpu_usage_idle_for_sec", label: "For (s)" },
+    ],
+  },
+  {
+    title: "Clock differs",
+    enabled: "clock_skew_enabled",
+    fields: [{ key: "clock_skew_max_sec", label: "By more than (s)" }],
+  },
+  {
+    title: "Recovery margin and reminders",
+    note: "An alert ends once the reading is this far below its limit.",
+    fields: [
+      { key: "hysteresis_c", label: "Margin (°C)", decimals: true },
+      { key: "hysteresis_pct", label: "Margin (%)", decimals: true },
+      { key: "renotify_interval_min", label: "Remind every (min, 0 = never)" },
+    ],
+  },
+];
+
+/** Reads a policy from fields named after its keys, such as `cpu_temp.warn`. */
+export function readPolicy(form: HTMLFormElement): AlarmPolicy {
+  const policy: Record<string, unknown> = {};
+  for (const input of form.querySelectorAll<HTMLInputElement>("input[name]")) {
+    const value = input.type === "checkbox" ? input.checked : input.valueAsNumber;
+    if (Number.isNaN(value)) throw new Error("Every limit needs a number");
+    const [key, part] = input.name.split(".");
+    if (part === undefined) policy[key] = value;
+    else policy[key] = { ...(policy[key] as object | undefined), [part]: value };
+  }
+  return policy as unknown as AlarmPolicy;
+}
+
+/** What `edited` changes compared with the fleet-wide policy. */
+export function policyDifferences(fleet: AlarmPolicy, edited: AlarmPolicy): AlarmPolicyOverride {
+  return differences({ ...fleet }, { ...edited }) as AlarmPolicyOverride;
+}
+
+function differences(
+  from: Record<string, unknown>,
+  to: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(to)) {
+    if (value !== null && typeof value === "object") {
+      const inner = differences({ ...(from[key] as object) }, { ...value });
+      if (Object.keys(inner).length > 0) out[key] = inner;
+    } else if (value !== from[key]) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** Names of the changed fields, such as `cpu_temp.warn`. */
+export function changedFields(overrides: AlarmPolicyOverride): string[] {
+  return Object.entries(overrides).flatMap(([key, value]) => {
+    if (value == null) return [];
+    if (typeof value !== "object") return [key];
+    const parts = Object.entries(value).filter(([, v]) => v != null);
+    return parts.map(([part]) => `${key}.${part}`);
+  });
+}

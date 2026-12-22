@@ -1,0 +1,45 @@
+import type {
+  AlertEvent,
+  AuthStatus,
+  FleetGpuEntry,
+  FleetSummary,
+  MonitorSettingsView,
+  SilenceRecord,
+  UserPermissions,
+  UserView,
+} from "./protocol.gen";
+
+export type ViewId = "dashboard" | "alerts" | "settings" | "users" | "agents";
+
+/** What the page knows. Views draw from it and never change what came from the monitor. */
+export const state = {
+  view: "dashboard" as ViewId,
+  auth: null as AuthStatus | null,
+  summary: null as FleetSummary | null,
+  gpus: [] as FleetGpuEntry[],
+  alerts: null as AlertEvent[] | null,
+  silences: [] as SilenceRecord[],
+  settings: {} as MonitorSettingsView,
+  users: null as UserView[] | null,
+
+  /** The host to show, or null for all. */
+  host: null as string | null,
+  vendor: "all",
+  window: "1h",
+  /** 0 pauses it. */
+  refreshSec: 10,
+
+  /** Why the last refresh failed, and when the data on the page arrived. */
+  failure: null as string | null,
+  updatedAt: null as Date | null,
+};
+
+export function can(permission: keyof UserPermissions): boolean {
+  const user = state.auth?.user;
+  return !!user && (user.role === "admin" || user.permissions[permission]);
+}
+
+/** Whether this account may look at the fleet at all. */
+export function mayView(): boolean {
+  return !!state.auth?.has_users && (state.auth.allow_anonymous_view || can("view_dashboard"));
+}

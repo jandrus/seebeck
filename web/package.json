@@ -1,11 +1,12 @@
 {
   "name": "seebeck-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
     "build": "vite build"
   },
   "devDependencies": {
