@@ -4,114 +4,100 @@ pub mod nvidia_nvml;
 pub mod pci_ids;
 pub mod procfs;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use seebeck_protocol::{
-    CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, GpuVendor, NodeSnapshot, SCHEMA_VERSION,
+    CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, GpuMetrics, GpuVendor, MemoryMetrics,
+    NodeSnapshot, SCHEMA_VERSION, SensorError, UnsupportedReading,
 };
 use std::sync::{Arc, Mutex};
 
 use amd_drm::AmdDrmReader;
 use hwmon::HwmonReader;
-use nvidia_nvml::{NvidiaGpuSource, RealNvmlAdapter};
+use nvidia_nvml::NvmlReader;
 use procfs::{CpuJiffies, ProcfsReader, cpu_usage_delta};
 
-/// Deep hardware telemetry module behind a small, deterministic interface.
-/// Hides procfs, hwmon, mainline amdgpu DRM sysfs, and runtime-dlopen NVML behind one seam.
+/// Everything read from the machine itself: identity, CPU and memory.
+#[derive(Debug, Clone)]
+pub struct HostSample {
+    pub hostname: String,
+    pub os_pretty: String,
+    pub kernel: String,
+    pub uptime_sec: u64,
+    pub cpu: CpuMetrics,
+    pub memory: MemoryMetrics,
+    pub errors: Vec<SensorError>,
+    pub unsupported: Vec<UnsupportedReading>,
+}
+
+/// Everything read from one GPU driver.
+#[derive(Debug, Clone, Default)]
+pub struct GpuSample {
+    pub gpus: Vec<GpuMetrics>,
+    pub errors: Vec<SensorError>,
+    pub unsupported: Vec<UnsupportedReading>,
+}
+
+/// Operating-system seam for CPU, memory and identity.
+pub trait HostSource: Send + Sync {
+    fn read_host(&self) -> HostSample;
+}
+
+/// Seam for one GPU driver. Each source is read on its own thread, so a call that
+/// never returns blocks only that source.
+pub trait GpuSource: Send + Sync {
+    /// Component name used in sensor errors.
+    fn name(&self) -> &'static str;
+    fn read_gpus(&self) -> GpuSample;
+}
+
+/// Reads this machine's hardware. OS-specific access sits behind the two source traits.
 pub struct TelemetryCollector {
-    procfs: ProcfsReader,
-    hwmon: HwmonReader,
-    amd_drm: AmdDrmReader,
-    nvidia: Arc<dyn NvidiaGpuSource>,
+    host: Arc<dyn HostSource>,
+    gpus: Vec<Arc<dyn GpuSource>>,
     hostname_override: Option<String>,
-    prev_jiffies: Mutex<Option<CpuJiffies>>,
 }
 
 impl TelemetryCollector {
+    /// The sources for the operating system this was built for.
     pub fn system(hostname_override: Option<String>) -> Self {
-        Self {
-            procfs: ProcfsReader::default(),
-            hwmon: HwmonReader::default(),
-            amd_drm: AmdDrmReader::default(),
-            nvidia: Arc::new(RealNvmlAdapter::default()),
+        Self::new(
+            Arc::new(LinuxHost::default()),
+            vec![
+                Arc::new(NvmlReader::default()),
+                Arc::new(AmdDrmReader::default()),
+            ],
             hostname_override,
-            prev_jiffies: Mutex::new(None),
-        }
+        )
     }
 
-    #[cfg(test)]
-    pub fn with_sources(
-        procfs: ProcfsReader,
-        hwmon: HwmonReader,
-        amd_drm: AmdDrmReader,
-        nvidia: Arc<dyn NvidiaGpuSource>,
+    pub fn new(
+        host: Arc<dyn HostSource>,
+        gpus: Vec<Arc<dyn GpuSource>>,
         hostname_override: Option<String>,
     ) -> Self {
         Self {
-            procfs,
-            hwmon,
-            amd_drm,
-            nvidia,
-            hostname_override,
-            prev_jiffies: Mutex::new(None),
+            host,
+            gpus,
+            hostname_override: hostname_override.filter(|s| !s.trim().is_empty()),
         }
     }
 
+    pub fn read_host(&self) -> HostSample {
+        let mut sample = self.host.read_host();
+        if let Some(name) = &self.hostname_override {
+            sample.hostname = name.clone();
+        }
+        sample
+    }
+
+    pub fn gpu_sources(&self) -> &[Arc<dyn GpuSource>] {
+        &self.gpus
+    }
+
+    /// Reads every source once, in turn.
     pub fn collect(&self) -> NodeSnapshot {
-        let mut errors = Vec::new();
-        let hostname = self
-            .hostname_override
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.procfs.read_hostname());
-
-        let cpu_id = self.procfs.read_cpu_identity();
-        let curr_jiffies = self.procfs.read_cpu_jiffies(&mut errors);
-        let usage_pct = {
-            let mut prev_guard = self.prev_jiffies.lock().unwrap_or_else(|e| e.into_inner());
-            let delta = match (*prev_guard, curr_jiffies) {
-                (Some(prev), Some(curr)) => cpu_usage_delta(prev, curr),
-                _ => None,
-            };
-            if let Some(curr) = curr_jiffies {
-                *prev_guard = Some(curr);
-            }
-            delta
-        };
-
-        let temps = self.hwmon.read_cpu_temps(&mut errors);
-        let memory = self.procfs.read_memory(&mut errors);
-
-        let mut gpus = Vec::new();
-        gpus.extend(self.nvidia.read_nvidia_gpus(&mut errors));
-        gpus.extend(self.amd_drm.read_amd_gpus(&mut errors));
-
-        // Re-index combined GPUs sequentially (0..N) across mixed NVIDIA + AMD hosts
-        for (i, gpu) in gpus.iter_mut().enumerate() {
-            gpu.index = i as u32;
-        }
-
-        NodeSnapshot {
-            schema_version: SCHEMA_VERSION,
-            node_version: env!("CARGO_PKG_VERSION").to_string(),
-            hostname,
-            os_pretty: self.procfs.read_os_pretty(),
-            kernel: self.procfs.read_kernel(),
-            uptime_sec: self.procfs.read_uptime_sec(),
-            collected_at: Utc::now(),
-            cpu: CpuMetrics {
-                model: cpu_id.model,
-                vendor: cpu_id.vendor,
-                logical_cores: cpu_id.logical_cores,
-                physical_cores: cpu_id.physical_cores,
-                usage_pct,
-                temp_c: temps.primary_temp_c,
-                temp_source: temps.source,
-                sensors: temps.sensors,
-            },
-            memory,
-            gpus,
-            sensor_errors: errors,
-        }
+        let gpus = self.gpus.iter().map(|g| g.read_gpus()).collect();
+        assemble(self.read_host(), gpus, Utc::now(), None)
     }
 
     pub fn doctor(&self) -> DoctorReport {
@@ -192,6 +178,17 @@ impl TelemetryCollector {
             },
         });
 
+        for u in &snap.unsupported {
+            checks.push(DoctorCheck {
+                name: format!("unsupported:{}", u.reading),
+                status: CheckStatus::Ok,
+                detail: match &u.device {
+                    Some(d) => format!("{d}: {}", u.reason),
+                    None => u.reason.clone(),
+                },
+            });
+        }
+
         if snap.sensor_errors.is_empty() {
             checks.push(DoctorCheck {
                 name: "sensor_errors".into(),
@@ -214,6 +211,100 @@ impl TelemetryCollector {
             component: "seebeck-node".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             checks,
+        }
+    }
+}
+
+/// Combines the sources' samples into one snapshot.
+pub fn assemble(
+    host: HostSample,
+    gpu_samples: Vec<GpuSample>,
+    collected_at: DateTime<Utc>,
+    sample_interval_sec: Option<u64>,
+) -> NodeSnapshot {
+    let mut gpus = Vec::new();
+    let mut sensor_errors = host.errors;
+    let mut unsupported = host.unsupported;
+    for sample in gpu_samples {
+        gpus.extend(sample.gpus);
+        sensor_errors.extend(sample.errors);
+        unsupported.extend(sample.unsupported);
+    }
+    // Display position across drivers. `GpuMetrics::stable_id` is the identity.
+    for (i, gpu) in gpus.iter_mut().enumerate() {
+        gpu.index = i as u32;
+    }
+    NodeSnapshot {
+        schema_version: SCHEMA_VERSION,
+        node_version: env!("CARGO_PKG_VERSION").to_string(),
+        hostname: host.hostname,
+        os_pretty: host.os_pretty,
+        kernel: host.kernel,
+        uptime_sec: host.uptime_sec,
+        collected_at,
+        sample_interval_sec,
+        cpu: host.cpu,
+        memory: host.memory,
+        gpus,
+        sensor_errors,
+        unsupported,
+    }
+}
+
+/// Linux CPU, memory and identity from procfs and hwmon.
+#[derive(Default)]
+pub struct LinuxHost {
+    procfs: ProcfsReader,
+    hwmon: HwmonReader,
+    prev_jiffies: Mutex<Option<CpuJiffies>>,
+}
+
+impl LinuxHost {
+    #[cfg(test)]
+    pub fn new(procfs: ProcfsReader, hwmon: HwmonReader) -> Self {
+        Self {
+            procfs,
+            hwmon,
+            prev_jiffies: Mutex::new(None),
+        }
+    }
+
+    fn cpu_usage(&self, errors: &mut Vec<SensorError>) -> Option<f64> {
+        let current = self.procfs.read_cpu_jiffies(errors)?;
+        let mut previous = self.prev_jiffies.lock().unwrap_or_else(|e| e.into_inner());
+        previous
+            .replace(current)
+            .and_then(|p| cpu_usage_delta(p, current))
+    }
+}
+
+impl HostSource for LinuxHost {
+    fn read_host(&self) -> HostSample {
+        let mut errors = Vec::new();
+        let identity = self.procfs.read_cpu_identity();
+        let usage_pct = self.cpu_usage(&mut errors);
+        let memory = self.procfs.read_memory(&mut errors);
+        let temps = self.hwmon.read_cpu_temps();
+        errors.extend(temps.errors);
+
+        HostSample {
+            hostname: self.procfs.read_hostname(),
+            os_pretty: self.procfs.read_os_pretty(),
+            kernel: self.procfs.read_kernel(),
+            uptime_sec: self.procfs.read_uptime_sec(),
+            cpu: CpuMetrics {
+                model: identity.model,
+                vendor: identity.vendor,
+                logical_cores: identity.logical_cores,
+                physical_cores: identity.physical_cores,
+                usage_pct,
+                temp_c: temps.primary_temp_c,
+                temp_source: temps.source,
+                sensors: temps.sensors,
+            },
+            memory,
+            errors,
+            unsupported: temps.unsupported,
         }
     }
 }

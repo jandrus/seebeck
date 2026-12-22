@@ -145,9 +145,12 @@ impl ProcfsReader {
         };
 
         let cpu_line = raw.lines().find(|l| l.starts_with("cpu "))?;
+        // user nice system idle iowait irq softirq steal. The kernel already counts
+        // the two guest fields that follow inside user and nice.
         let vals: Vec<u64> = cpu_line
             .split_whitespace()
             .skip(1)
+            .take(8)
             .filter_map(|s| s.parse::<u64>().ok())
             .collect();
         if vals.len() < 4 {

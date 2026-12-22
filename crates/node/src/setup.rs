@@ -10,11 +10,13 @@ pub struct SetupOptions {
     pub poll_interval_sec: Option<u64>,
     pub hostname_override: Option<String>,
     pub non_interactive: bool,
-    pub allow_from: Option<String>,
+    /// Replaces the saved list when not empty.
+    pub allow_from: Vec<String>,
 }
 
 pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
-    let mut cfg = NodeConfig::load_or_default(&opts.config_path).unwrap_or_default();
+    let mut cfg = NodeConfig::load_or_default(&opts.config_path)
+        .map_err(|e| format!("{e}\nFix or remove that file, then run setup again."))?;
 
     let collector = TelemetryCollector::system(None);
     let report = collector.doctor();
@@ -60,18 +62,28 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
         cfg.hostname_override = (!ans.trim().is_empty()).then_some(ans);
     }
 
+    if !opts.allow_from.is_empty() {
+        cfg.allow_from = opts.allow_from;
+    } else if !opts.non_interactive && io::stdin().is_terminal() {
+        let current = cfg.allow_from.join(", ");
+        let ans = prompt_default(
+            "Monitor address allowed to read this node (comma-separated IPs or networks, blank = anyone)",
+            &current,
+        )?;
+        cfg.allow_from = split_list(&ans);
+    }
+
     cfg.save(&opts.config_path).map_err(|e| e.to_string())?;
+
+    if cfg.allow_from.is_empty() {
+        eprintln!(
+            "warning: anyone who can reach {} can read this node. Limit it with --allow-from <MONITOR_IP>.",
+            cfg.bind
+        );
+    }
 
     if !opts.non_interactive {
         println!("\nSaved configuration to {}", opts.config_path.display());
-        let port = cfg.bind.rsplit(':').next().unwrap_or("9110");
-        if let Some(src) = &opts.allow_from {
-            println!("Recommended firewall rule (restrict HTTP GET access to monitor IP):");
-            println!("  sudo ufw allow from {src} to any port {port} proto tcp");
-        } else {
-            println!("Recommended firewall rule (restrict HTTP GET access to your monitor IP):");
-            println!("  sudo ufw allow from <MONITOR_IP> to any port {port} proto tcp");
-        }
         if Path::new("/run/systemd/system").exists() {
             println!("Enable and start the service:");
             println!("  sudo systemctl enable --now seebeck-node.service");
@@ -79,6 +91,15 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
     }
 
     Ok(cfg)
+}
+
+/// Splits `a, b c` into its entries.
+pub fn split_list(raw: &str) -> Vec<String> {
+    raw.split([',', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn prompt_default(label: &str, default: &str) -> Result<String, String> {

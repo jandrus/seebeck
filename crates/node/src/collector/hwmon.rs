@@ -1,4 +1,4 @@
-use seebeck_protocol::{SensorError, TempSensorReading};
+use seebeck_protocol::{SensorError, TempSensorReading, UnsupportedReading};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,8 @@ pub struct CpuTempResult {
     pub primary_temp_c: Option<f64>,
     pub source: Option<String>,
     pub sensors: Vec<TempSensorReading>,
+    pub errors: Vec<SensorError>,
+    pub unsupported: Vec<UnsupportedReading>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,10 +40,11 @@ impl HwmonReader {
         Self { sys_root }
     }
 
-    pub fn read_cpu_temps(&self, errors: &mut Vec<SensorError>) -> CpuTempResult {
+    pub fn read_cpu_temps(&self) -> CpuTempResult {
         let hwmon_dir = self.sys_root.join("class/hwmon");
         let mut sensors = Vec::new();
-        let mut found_trusted_chip = false;
+        let mut errors = Vec::new();
+        let mut unsupported = Vec::new();
 
         if let Ok(entries) = fs::read_dir(&hwmon_dir) {
             let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
@@ -55,22 +58,24 @@ impl HwmonReader {
                 if !TRUSTED_CPU_DRIVERS.contains(&chip_name.as_str()) {
                     continue;
                 }
-                found_trusted_chip = true;
-                read_chip_temp_sensors(&chip_dir, &chip_name, &mut sensors, errors);
+                read_chip_temp_sensors(&chip_dir, &chip_name, &mut sensors, &mut errors);
             }
         }
 
         // Fallback to /sys/class/thermal/thermal_zone* if no trusted hwmon chip exists (e.g., VMs/SBCs)
         if sensors.is_empty() {
-            self.read_thermal_zone_fallback(&mut sensors, errors);
+            self.read_thermal_zone_fallback(&mut sensors, &mut errors);
         }
 
-        if !found_trusted_chip && sensors.is_empty() {
-            errors.push(SensorError {
-                component: "hwmon".into(),
-                code: "missing_cpu_temp_sensor".into(),
-                device: Some(hwmon_dir.display().to_string()),
-                message: "No trusted CPU temperature sensor (coretemp, k10temp, zenpower, or cpu_thermal) found".into(),
+        // Most virtual machines have no CPU sensor. That is not a fault, and the
+        // monitor's baseline catches a sensor that was there before.
+        if sensors.is_empty() && errors.is_empty() {
+            unsupported.push(UnsupportedReading {
+                reading: "cpu.temp_c".into(),
+                device: None,
+                reason: "No CPU temperature sensor (coretemp, k10temp, zenpower or cpu_thermal) \
+                         is present"
+                    .into(),
             });
         }
 
@@ -79,6 +84,8 @@ impl HwmonReader {
             primary_temp_c,
             source,
             sensors,
+            errors,
+            unsupported,
         }
     }
 

@@ -1,20 +1,24 @@
 mod collector;
 mod config;
 mod http;
+mod sampler;
 mod setup;
 
 use clap::{Parser, Subcommand};
-use schemars::schema_for;
-use seebeck_protocol::{CliEnvelope, NodeSnapshot};
+use sd_notify::NotifyState;
+use seebeck_protocol::{CliEnvelope, NodeSnapshot, tool_schema};
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{info, warn};
 
 use collector::TelemetryCollector;
 use config::{DEFAULT_CONFIG_PATH, NodeConfig};
 use http::{NodeHttpState, build_router};
+use sampler::Sampler;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -52,8 +56,9 @@ enum Command {
         interval: Option<u64>,
         #[arg(long)]
         hostname: Option<String>,
-        #[arg(long)]
-        allow_from: Option<String>,
+        /// Address or network that may read this node. Repeat it or separate with commas.
+        #[arg(long, value_delimiter = ',')]
+        allow_from: Vec<String>,
         #[arg(long)]
         non_interactive: bool,
     },
@@ -105,43 +110,34 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
             }
             cfg.validate().map_err(|e| (2, e.to_string()))?;
 
+            let allow_from = cfg.allowed_sources().map_err(|e| (2, e.to_string()))?;
+            if allow_from.is_empty() {
+                warn!(
+                    "allow_from is empty: anyone who can reach {} can read this node",
+                    cfg.bind
+                );
+            }
+
             let collector = Arc::new(TelemetryCollector::system(cfg.hostname_override.clone()));
-            let initial = collector.collect();
-            let hostname = initial.hostname.clone();
-            let latest = Arc::new(RwLock::new(Some(initial)));
-
-            let bg_collector = Arc::clone(&collector);
-            let bg_latest = Arc::clone(&latest);
-            let interval_dur = Duration::from_secs(cfg.poll_interval_sec);
-            tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(interval_dur);
-                loop {
-                    ticker.tick().await;
-                    let c = Arc::clone(&bg_collector);
-                    match tokio::task::spawn_blocking(move || c.collect()).await {
-                        Ok(snap) => {
-                            let mut guard = bg_latest.write().unwrap_or_else(|e| e.into_inner());
-                            *guard = Some(snap);
-                        }
-                        Err(e) => error!("telemetry collection task failed: {e}"),
-                    }
-                }
-            });
-
+            let sampler = Sampler::start(collector, Duration::from_secs(cfg.poll_interval_sec));
             let app = build_router(NodeHttpState {
-                latest,
-                started_at: Instant::now(),
-                hostname,
+                sampler: Arc::clone(&sampler),
+                allow_from: Arc::new(allow_from),
             });
             let listener = TcpListener::bind(&cfg.bind)
                 .await
                 .map_err(|e| (1, format!("failed to bind {}: {e}", cfg.bind)))?;
             info!(bind = %cfg.bind, interval_sec = cfg.poll_interval_sec, "seebeck-node listening (HTTP GET/HEAD only)");
+            let _ = sd_notify::notify(&[NotifyState::Ready]);
+            tokio::spawn(feed_watchdog(sampler));
 
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal())
-                .await
-                .map_err(|e| (1, format!("server error: {e}")))?;
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .map_err(|e| (1, format!("server error: {e}")))?;
             Ok(0)
         }
         Command::Setup {
@@ -202,7 +198,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
             Ok(if ok { 0 } else { 1 })
         }
         Command::Schema => {
-            let schema = schema_for!(NodeSnapshot);
+            let schema = tool_schema::<NodeSnapshot>();
             println!("{}", serde_json::to_string_pretty(&schema).unwrap());
             Ok(0)
         }
@@ -264,243 +260,29 @@ fn print_snapshot_human(snap: &NodeSnapshot) {
     }
 }
 
+/// Completes on Ctrl-C or on SIGTERM, which systemd sends to stop a service.
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+/// Tells systemd the node is alive for as long as CPU and memory sampling works.
+/// A stuck GPU driver is reported to the monitor instead, as a restart cannot fix it.
+async fn feed_watchdog(sampler: Arc<Sampler>) {
+    let Some(limit) = sd_notify::watchdog_enabled() else {
+        return;
+    };
+    let mut ticker = tokio::time::interval(limit / 3);
+    loop {
+        ticker.tick().await;
+        if sampler.health(Instant::now()).status != "stalled" {
+            let _ = sd_notify::notify(&[NotifyState::Watchdog]);
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use axum::http::{Method, Request, StatusCode};
-    use collector::amd_drm::AmdDrmReader;
-    use collector::hwmon::HwmonReader;
-    use collector::nvidia_nvml::NvidiaGpuSource;
-    use collector::pci_ids::PciIdDb;
-    use collector::procfs::ProcfsReader;
-    use seebeck_protocol::{GpuMetrics, GpuPowerState, GpuVendor, SensorError};
-    use std::fs;
-    use tempfile::TempDir;
-    use tower::ServiceExt;
-
-    struct FakeNvidia {
-        gpus: Vec<GpuMetrics>,
-        err: Option<SensorError>,
-    }
-
-    impl NvidiaGpuSource for FakeNvidia {
-        fn read_nvidia_gpus(&self, errors: &mut Vec<SensorError>) -> Vec<GpuMetrics> {
-            if let Some(e) = &self.err {
-                errors.push(e.clone());
-            }
-            self.gpus.clone()
-        }
-    }
-
-    fn write_fixture(root: &std::path::Path, rel: &str, content: &str) {
-        let p = root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, content).unwrap();
-    }
-
-    #[test]
-    fn collects_mixed_nvidia_and_amd_with_intel_and_amd_hwmon_fixtures() {
-        let dir = TempDir::new().unwrap();
-        let proc = dir.path().join("proc");
-        let sys = dir.path().join("sys");
-        let os_rel = dir.path().join("os-release");
-
-        write_fixture(&proc, "sys/kernel/hostname", "rig-mixed\n");
-        write_fixture(&proc, "sys/kernel/osrelease", "6.12.0-test\n");
-        write_fixture(&proc, "uptime", "12345.67 9999.00\n");
-        fs::write(&os_rel, "PRETTY_NAME=\"Test Linux 2026\"\n").unwrap();
-        write_fixture(
-            &proc,
-            "cpuinfo",
-            "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 9 7950X 16-Core Processor\nphysical id\t: 0\ncore id\t: 0\n\nprocessor\t: 1\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 9 7950X 16-Core Processor\nphysical id\t: 0\ncore id\t: 1\n",
-        );
-        write_fixture(&proc, "stat", "cpu  100 0 50 850 0 0 0 0 0 0\n");
-        write_fixture(
-            &proc,
-            "meminfo",
-            "MemTotal:       65536000 kB\nMemAvailable:   16384000 kB\n",
-        );
-
-        // AMD CPU k10temp hwmon + untrusted motherboard sensor (must be ignored)
-        write_fixture(&sys, "class/hwmon/hwmon0/name", "asus_wmi_sensors\n");
-        write_fixture(&sys, "class/hwmon/hwmon0/temp1_input", "127000\n");
-        write_fixture(&sys, "class/hwmon/hwmon1/name", "k10temp\n");
-        write_fixture(&sys, "class/hwmon/hwmon1/temp1_label", "Tctl\n");
-        write_fixture(&sys, "class/hwmon/hwmon1/temp1_input", "68000\n");
-        write_fixture(&sys, "class/hwmon/hwmon1/temp2_label", "Tdie\n");
-        write_fixture(&sys, "class/hwmon/hwmon1/temp2_input", "62500\n");
-
-        // AMD GPU DRM sysfs
-        write_fixture(&sys, "class/drm/card0/device/vendor", "0x1002\n");
-        write_fixture(&sys, "class/drm/card0/device/device", "0x744c\n");
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/uevent",
-            "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/power/runtime_status",
-            "active\n",
-        );
-        write_fixture(&sys, "class/drm/card0/device/gpu_busy_percent", "72\n");
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/mem_info_vram_used",
-            "12884901888\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/mem_info_vram_total",
-            "25769803776\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/hwmon/hwmon2/temp1_label",
-            "edge\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/hwmon/hwmon2/temp1_input",
-            "64000\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/hwmon/hwmon2/temp2_label",
-            "junction\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/hwmon/hwmon2/temp2_input",
-            "79000\n",
-        );
-        write_fixture(
-            &sys,
-            "class/drm/card0/device/hwmon/hwmon2/power1_average",
-            "285500000\n",
-        );
-
-        let fake_nv = Arc::new(FakeNvidia {
-            gpus: vec![GpuMetrics {
-                index: 0,
-                vendor: GpuVendor::Nvidia,
-                model: "NVIDIA GeForce RTX 4090".into(),
-                uuid: Some("GPU-1234".into()),
-                pci_bus_id: Some("0000:01:00.0".into()),
-                power_state: GpuPowerState::Active,
-                temp_c: Some(67.0),
-                hotspot_temp_c: None,
-                memory_temp_c: None,
-                util_pct: Some(88.0),
-                vram_used_bytes: Some(20_000_000_000),
-                vram_total_bytes: Some(24_000_000_000),
-                vram_pct: Some(83.3),
-                power_watts: Some(340.0),
-                fan_pct: Some(55.0),
-            }],
-            err: None,
-        });
-
-        let collector = TelemetryCollector::with_sources(
-            ProcfsReader::new(proc.clone(), os_rel),
-            HwmonReader::new(sys.clone()),
-            AmdDrmReader::new(sys, PciIdDb::default()),
-            fake_nv,
-            None,
-        );
-
-        let first = collector.collect();
-        assert_eq!(first.hostname, "rig-mixed");
-        assert_eq!(first.cpu.temp_c, Some(62.5)); // Prefers Tdie over Tctl and ignores asus_wmi_sensors
-        assert_eq!(first.memory.usage_pct, 75.0);
-        assert_eq!(first.gpus.len(), 2);
-        assert_eq!(first.gpus[0].vendor, GpuVendor::Nvidia);
-        assert_eq!(first.gpus[0].index, 0);
-        assert_eq!(first.gpus[1].vendor, GpuVendor::Amd);
-        assert_eq!(first.gpus[1].index, 1);
-        assert_eq!(first.gpus[1].temp_c, Some(64.0));
-        assert_eq!(first.gpus[1].hotspot_temp_c, Some(79.0));
-        assert_eq!(first.gpus[1].vram_pct, Some(50.0));
-        assert_eq!(first.gpus[1].power_watts, Some(285.5));
-        assert!(first.sensor_errors.is_empty());
-
-        // Second tick verifies CPU % delta calculation (50 busy out of 100 delta = 50%)
-        write_fixture(&proc, "stat", "cpu  130 0 70 900 0 0 0 0 0 0\n");
-        let second = collector.collect();
-        assert_eq!(second.cpu.usage_pct, Some(50.0));
-    }
-
-    #[tokio::test]
-    async fn node_http_enforces_strict_get_head_only() {
-        let dir = TempDir::new().unwrap();
-        let collector = TelemetryCollector::with_sources(
-            ProcfsReader::new(dir.path().join("proc"), dir.path().join("os")),
-            HwmonReader::new(dir.path().join("sys")),
-            AmdDrmReader::new(dir.path().join("sys"), PciIdDb::default()),
-            Arc::new(FakeNvidia {
-                gpus: vec![],
-                err: None,
-            }),
-            Some("test-node".into()),
-        );
-        let snap = collector.collect();
-        let app = build_router(NodeHttpState {
-            latest: Arc::new(RwLock::new(Some(snap))),
-            started_at: Instant::now(),
-            hostname: "test-node".into(),
-        });
-
-        for path in [
-            "/api/v1/telemetry",
-            "/api/v1/summary",
-            "/health",
-            "/metrics",
-            "/llms.txt",
-            "/openapi.json",
-        ] {
-            let res = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "GET {path} failed");
-        }
-
-        // Every mutating method MUST return 405 Method Not Allowed with Allow: GET, HEAD
-        for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
-            for path in ["/api/v1/telemetry", "/health", "/nonexistent"] {
-                let res = app
-                    .clone()
-                    .oneshot(
-                        Request::builder()
-                            .method(method.clone())
-                            .uri(path)
-                            .body(Body::from("{\"evil\":true}"))
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    res.status(),
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "{method} {path} should be 405"
-                );
-                assert_eq!(
-                    res.headers().get(axum::http::header::ALLOW).unwrap(),
-                    "GET, HEAD"
-                );
-            }
-        }
-    }
-}
+mod tests;

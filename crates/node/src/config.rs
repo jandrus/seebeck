@@ -1,5 +1,8 @@
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use thiserror::Error;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/seebeck/node.toml";
@@ -27,9 +30,33 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+/// An address or network that may read this node, such as `10.0.1.5` or `10.0.1.0/24`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedSource(IpNet);
+
+impl AllowedSource {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.0.contains(&ip)
+    }
+}
+
+impl FromStr for AllowedSource {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        s.parse::<IpNet>()
+            .or_else(|_| s.parse::<IpAddr>().map(IpNet::from))
+            .map(Self)
+            .map_err(|_| format!("'{s}' is not an IP address or network (e.g. 10.0.1.0/24)"))
+    }
+}
+
 /// Stateless node daemon configuration.
 /// Intentionally contains ZERO alarm thresholds, alert state, or credentials.
+/// Unknown keys are errors, so a misspelled `allow_from` cannot leave the node open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     #[serde(default = "default_bind")]
     pub bind: String,
@@ -37,6 +64,10 @@ pub struct NodeConfig {
     pub poll_interval_sec: u64,
     #[serde(default)]
     pub hostname_override: Option<String>,
+    /// Addresses and networks that may read this node, besides the machine itself.
+    /// Empty means everyone who can reach the port.
+    #[serde(default)]
+    pub allow_from: Vec<String>,
 }
 
 fn default_bind() -> String {
@@ -53,6 +84,7 @@ impl Default for NodeConfig {
             bind: default_bind(),
             poll_interval_sec: default_poll_interval_sec(),
             hostname_override: None,
+            allow_from: Vec::new(),
         }
     }
 }
@@ -80,10 +112,24 @@ impl NodeConfig {
                 "poll_interval_sec must be between 1 and 3600".into(),
             ));
         }
-        if self.bind.trim().is_empty() {
-            return Err(ConfigError::Invalid("bind address cannot be empty".into()));
+        if self.bind.parse::<SocketAddr>().is_err() && !is_host_port(&self.bind) {
+            return Err(ConfigError::Invalid(format!(
+                "bind must be host:port, for example 0.0.0.0:9110 (got '{}')",
+                self.bind
+            )));
         }
+        self.allowed_sources()?;
         Ok(())
+    }
+
+    pub fn allowed_sources(&self) -> Result<Vec<AllowedSource>, ConfigError> {
+        self.allow_from
+            .iter()
+            .map(|s| {
+                s.parse()
+                    .map_err(|e| ConfigError::Invalid(format!("allow_from: {e}")))
+            })
+            .collect()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -106,4 +152,9 @@ impl NodeConfig {
         })?;
         Ok(())
     }
+}
+
+fn is_host_port(bind: &str) -> bool {
+    bind.rsplit_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
 }

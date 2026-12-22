@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::collector::hwmon::read_chip_temp_sensors;
 use crate::collector::pci_ids::PciIdDb;
 use crate::collector::procfs::round1;
+use crate::collector::{GpuSample, GpuSource};
 
 #[derive(Debug, Clone)]
 pub struct AmdDrmReader {
@@ -18,6 +19,22 @@ impl Default for AmdDrmReader {
     }
 }
 
+impl GpuSource for AmdDrmReader {
+    fn name(&self) -> &'static str {
+        "amd_drm"
+    }
+
+    fn read_gpus(&self) -> GpuSample {
+        let mut errors = Vec::new();
+        let gpus = self.read_amd_gpus(&mut errors);
+        GpuSample {
+            gpus,
+            errors,
+            unsupported: Vec::new(),
+        }
+    }
+}
+
 impl AmdDrmReader {
     pub fn new(sys_root: PathBuf, pci_db: PciIdDb) -> Self {
         Self { sys_root, pci_db }
@@ -25,7 +42,7 @@ impl AmdDrmReader {
 
     /// Reads AMD GPUs directly from mainline Linux kernel `amdgpu` DRM sysfs + hwmon.
     /// Zero ROCm or external library dependency required.
-    pub fn read_amd_gpus(&self, errors: &mut Vec<SensorError>) -> Vec<GpuMetrics> {
+    fn read_amd_gpus(&self, errors: &mut Vec<SensorError>) -> Vec<GpuMetrics> {
         let drm_dir = self.sys_root.join("class/drm");
         let Ok(entries) = fs::read_dir(&drm_dir) else {
             return Vec::new();
@@ -98,17 +115,37 @@ impl AmdDrmReader {
                 _ => GpuPowerState::Unknown,
             };
 
-            let card_id = format!("card{card_num}");
+            // Reading a runtime-suspended card's sensors can wake it, so polling
+            // would stop it from ever sleeping. List it without readings.
+            if power_state == GpuPowerState::Suspended {
+                gpus.push(GpuMetrics {
+                    index: card_num,
+                    vendor: GpuVendor::Amd,
+                    model,
+                    uuid,
+                    pci_bus_id,
+                    power_state,
+                    temp_c: None,
+                    hotspot_temp_c: None,
+                    memory_temp_c: None,
+                    util_pct: None,
+                    vram_used_bytes: None,
+                    vram_total_bytes: None,
+                    vram_pct: None,
+                    power_watts: None,
+                    fan_pct: None,
+                });
+                continue;
+            }
 
-            // If GPU is cleanly runtime-suspended (D3), transient sysfs errors are expected, not sensor faults.
-            let mut local_errors = Vec::new();
+            let card_id = format!("card{card_num}");
 
             let util_pct = read_u64_with_err(
                 &dev_dir.join("gpu_busy_percent"),
                 "amd_drm",
                 "amd_drm_read_error",
                 &card_id,
-                &mut local_errors,
+                errors,
             )
             .map(|v| (v as f64).clamp(0.0, 100.0));
 
@@ -117,14 +154,14 @@ impl AmdDrmReader {
                 "amd_drm",
                 "amd_drm_read_error",
                 &card_id,
-                &mut local_errors,
+                errors,
             );
             let vram_total_bytes = read_u64_with_err(
                 &dev_dir.join("mem_info_vram_total"),
                 "amd_drm",
                 "amd_drm_read_error",
                 &card_id,
-                &mut local_errors,
+                errors,
             );
             let vram_pct = match (vram_used_bytes, vram_total_bytes) {
                 (Some(used), Some(total)) if total > 0 => {
@@ -133,11 +170,7 @@ impl AmdDrmReader {
                 _ => None,
             };
 
-            let hw = read_amd_hwmon(&dev_dir.join("hwmon"), &mut local_errors);
-
-            if power_state != GpuPowerState::Suspended {
-                errors.extend(local_errors);
-            }
+            let hw = read_amd_hwmon(&dev_dir.join("hwmon"), errors);
 
             gpus.push(GpuMetrics {
                 index: card_num,

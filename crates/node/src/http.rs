@@ -1,19 +1,22 @@
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use schemars::schema_for;
-use seebeck_protocol::{NodeHealth, NodeSnapshot, NodeSummary};
-use std::sync::{Arc, RwLock};
+use seebeck_protocol::{NodeSummary, wire_definitions};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Instant;
+
+use crate::config::AllowedSource;
+use crate::sampler::Sampler;
 
 #[derive(Clone)]
 pub struct NodeHttpState {
-    pub latest: Arc<RwLock<Option<NodeSnapshot>>>,
-    pub started_at: Instant,
-    pub hostname: String,
+    pub sampler: Arc<Sampler>,
+    /// Who may read. Empty means everyone who can reach the port.
+    pub allow_from: Arc<Vec<AllowedSource>>,
 }
 
 /// Builds the strictly read-only `seebeck-node` HTTP router.
@@ -27,8 +30,39 @@ pub fn build_router(state: NodeHttpState) -> Router {
         .route("/metrics", get(get_prometheus_metrics))
         .route("/llms.txt", get(get_llms_txt))
         .route("/openapi.json", get(get_openapi_json))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_allow_from,
+        ))
+        // Outermost, so that every caller gets 405 for every other method.
         .layer(middleware::from_fn(enforce_get_head_only))
         .with_state(state)
+}
+
+async fn enforce_allow_from(
+    State(state): State<NodeHttpState>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical());
+    if state.allow_from.is_empty() || peer.is_some_and(|ip| is_allowed(ip, &state.allow_from)) {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "source_not_allowed",
+            "message": "This address is not in the node's allow_from list."
+        })),
+    )
+        .into_response()
+}
+
+fn is_allowed(ip: IpAddr, allow_from: &[AllowedSource]) -> bool {
+    ip.is_loopback() || allow_from.iter().any(|a| a.contains(ip))
 }
 
 async fn enforce_get_head_only(req: Request<axum::body::Body>, next: Next) -> Response {
@@ -46,61 +80,43 @@ async fn enforce_get_head_only(req: Request<axum::body::Body>, next: Next) -> Re
     next.run(req).await
 }
 
+fn not_ready() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({
+            "error": "not_ready",
+            "message": "Initial telemetry collection has not completed yet."
+        })),
+    )
+        .into_response()
+}
+
 async fn get_telemetry(State(state): State<NodeHttpState>) -> Response {
-    let guard = state.latest.read().unwrap_or_else(|e| e.into_inner());
-    match guard.as_ref() {
-        Some(snap) => Json(snap.clone()).into_response(),
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "not_ready",
-                "message": "Initial telemetry collection has not completed yet."
-            })),
-        )
-            .into_response(),
+    match state.sampler.snapshot(Instant::now()) {
+        Some(snap) => Json(snap).into_response(),
+        None => not_ready(),
     }
 }
 
 async fn get_summary(State(state): State<NodeHttpState>) -> Response {
-    let guard = state.latest.read().unwrap_or_else(|e| e.into_inner());
-    match guard.as_ref() {
-        Some(snap) => Json(NodeSummary::from(snap)).into_response(),
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "not_ready",
-                "message": "Initial telemetry collection has not completed yet."
-            })),
-        )
-            .into_response(),
+    match state.sampler.snapshot(Instant::now()) {
+        Some(snap) => Json(NodeSummary::from(&snap)).into_response(),
+        None => not_ready(),
     }
 }
 
-async fn get_health(State(state): State<NodeHttpState>) -> Json<NodeHealth> {
-    let guard = state.latest.read().unwrap_or_else(|e| e.into_inner());
-    let (ready, hostname, last_collected_at, sensor_error_count) = match guard.as_ref() {
-        Some(s) => (
-            true,
-            s.hostname.clone(),
-            Some(s.collected_at),
-            s.sensor_errors.len(),
-        ),
-        None => (false, state.hostname.clone(), None, 0),
+async fn get_health(State(state): State<NodeHttpState>) -> Response {
+    let health = state.sampler.health(Instant::now());
+    let status = if health.ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
     };
-    Json(NodeHealth {
-        status: if ready { "ok" } else { "starting" }.into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        ready,
-        hostname,
-        uptime_sec: state.started_at.elapsed().as_secs(),
-        last_collected_at,
-        sensor_error_count,
-    })
+    (status, Json(health)).into_response()
 }
 
 async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response {
-    let guard = state.latest.read().unwrap_or_else(|e| e.into_inner());
-    let Some(snap) = guard.as_ref() else {
+    let Some(snap) = state.sampler.snapshot(Instant::now()) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "# seebeck-node starting\n").into_response();
     };
 
@@ -127,27 +143,37 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
         ));
     }
 
-    out.push_str("# HELP seebeck_memory_usage_percent Memory utilization percentage\n");
-    out.push_str("# TYPE seebeck_memory_usage_percent gauge\n");
+    // Zero total memory means the read failed, not that usage is zero.
+    if snap.memory.total_bytes > 0 {
+        out.push_str("# HELP seebeck_memory_usage_percent Memory utilization percentage\n");
+        out.push_str("# TYPE seebeck_memory_usage_percent gauge\n");
+        out.push_str(&format!(
+            "seebeck_memory_usage_percent{{host=\"{host}\"}} {}\n",
+            snap.memory.usage_pct
+        ));
+        out.push_str(&format!(
+            "seebeck_memory_used_bytes{{host=\"{host}\"}} {}\n",
+            snap.memory.used_bytes
+        ));
+        out.push_str(&format!(
+            "seebeck_memory_total_bytes{{host=\"{host}\"}} {}\n",
+            snap.memory.total_bytes
+        ));
+    }
+    out.push_str("# HELP seebeck_collected_timestamp_seconds When the newest reading was taken\n");
+    out.push_str("# TYPE seebeck_collected_timestamp_seconds gauge\n");
     out.push_str(&format!(
-        "seebeck_memory_usage_percent{{host=\"{host}\"}} {}\n",
-        snap.memory.usage_pct
-    ));
-    out.push_str(&format!(
-        "seebeck_memory_used_bytes{{host=\"{host}\"}} {}\n",
-        snap.memory.used_bytes
-    ));
-    out.push_str(&format!(
-        "seebeck_memory_total_bytes{{host=\"{host}\"}} {}\n",
-        snap.memory.total_bytes
+        "seebeck_collected_timestamp_seconds{{host=\"{host}\"}} {}\n",
+        snap.collected_at.timestamp()
     ));
 
     for g in &snap.gpus {
         let model = escape_prom(&g.model);
         let vendor = format!("{:?}", g.vendor).to_ascii_lowercase();
         let labels = format!(
-            "host=\"{host}\",gpu_index=\"{}\",vendor=\"{vendor}\",model=\"{model}\"",
-            g.index
+            "host=\"{host}\",gpu_index=\"{}\",gpu_id=\"{}\",vendor=\"{vendor}\",model=\"{model}\"",
+            g.index,
+            escape_prom(&g.stable_id())
         );
         if let Some(t) = g.temp_c {
             out.push_str(&format!(
@@ -218,53 +244,66 @@ async fn get_llms_txt() -> impl IntoResponse {
 }
 
 async fn get_openapi_json() -> Json<serde_json::Value> {
-    let telemetry_schema = schema_for!(NodeSnapshot);
-    let summary_schema = schema_for!(NodeSummary);
-    let health_schema = schema_for!(NodeHealth);
+    let get = |summary: &str, description: &str, schema: &str| {
+        serde_json::json!({
+            "get": {
+                "summary": summary,
+                "responses": {
+                    "200": {
+                        "description": description,
+                        "content": { "application/json": {
+                            "schema": { "$ref": format!("#/components/schemas/{schema}") }
+                        } }
+                    },
+                    "403": { "description": "The caller is not in allow_from" },
+                    "503": { "description": "Not sampling yet, or no longer" }
+                }
+            }
+        })
+    };
+    let all = wire_definitions("/components/schemas");
+    let schemas = referenced(&all, &["NodeSnapshot", "NodeSummary", "NodeHealth"]);
 
     Json(serde_json::json!({
         "openapi": "3.1.1",
         "info": {
             "title": "seebeck-node API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Strictly read-only HTTP GET/HEAD Linux hardware telemetry endpoint."
+            "description": "Strictly read-only HTTP GET/HEAD hardware telemetry endpoint."
         },
         "paths": {
-            "/api/v1/telemetry": {
-                "get": {
-                    "summary": "Full hardware telemetry snapshot",
-                    "responses": {
-                        "200": {
-                            "description": "Latest cached NodeSnapshot",
-                            "content": { "application/json": { "schema": telemetry_schema } }
-                        }
-                    }
-                }
-            },
-            "/api/v1/summary": {
-                "get": {
-                    "summary": "Compact single-host summary",
-                    "responses": {
-                        "200": {
-                            "description": "Token-efficient NodeSummary",
-                            "content": { "application/json": { "schema": summary_schema } }
-                        }
-                    }
-                }
-            },
-            "/health": {
-                "get": {
-                    "summary": "Node health and readiness",
-                    "responses": {
-                        "200": {
-                            "description": "NodeHealth status",
-                            "content": { "application/json": { "schema": health_schema } }
-                        }
-                    }
-                }
-            }
-        }
+            "/api/v1/telemetry": get(
+                "Full hardware telemetry snapshot", "Latest NodeSnapshot", "NodeSnapshot"),
+            "/api/v1/summary": get(
+                "Compact single-host summary", "Token-efficient NodeSummary", "NodeSummary"),
+            "/health": get("Node health and readiness", "NodeHealth status", "NodeHealth"),
+        },
+        "components": { "schemas": schemas }
     }))
+}
+
+/// The named definitions and everything they refer to.
+fn referenced(
+    all: &serde_json::Map<String, serde_json::Value>,
+    names: &[&str],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    let mut pending: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    while let Some(name) = pending.pop() {
+        let Some(schema) = all.get(&name) else {
+            continue;
+        };
+        if out.insert(name, schema.clone()).is_none() {
+            let text = schema.to_string();
+            pending.extend(
+                text.split("#/components/schemas/")
+                    .skip(1)
+                    .filter_map(|rest| rest.split('"').next())
+                    .map(str::to_string),
+            );
+        }
+    }
+    out
 }
 
 fn escape_prom(s: &str) -> String {
