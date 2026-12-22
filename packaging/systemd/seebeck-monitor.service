@@ -5,15 +5,24 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+# Ready once the web UI and the local socket accept connections. The watchdog restarts
+# a monitor whose polling has stopped, which would otherwise look healthy from outside.
+Type=notify
+WatchdogSec=60
 User=seebeck
 Group=seebeck
 ExecStart=/usr/bin/seebeck serve --config /etc/seebeck/monitor.toml
 Restart=always
 RestartSec=3
-UMask=0027
+UMask=0077
 
-# Hardening: monitor can ONLY write to /var/lib/seebeck (SQLite WAL)
+# The only places it can write: its database, and the socket the CLI and MCP server use.
+# Members of the seebeck group can enter the socket's directory.
+StateDirectory=seebeck
+StateDirectoryMode=0750
+RuntimeDirectory=seebeck
+RuntimeDirectoryMode=0750
+
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -22,7 +31,6 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/var/lib/seebeck
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]

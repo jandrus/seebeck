@@ -5,7 +5,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+# Ready after the first reading. The watchdog restarts a node whose sampling is stuck.
+Type=notify
+WatchdogSec=60
 User=seebeck-node
 Group=seebeck-node
 SupplementaryGroups=video render
@@ -23,7 +25,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-MemoryMax=64M
+# NVIDIA's library alone maps tens of megabytes for every GPU.
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

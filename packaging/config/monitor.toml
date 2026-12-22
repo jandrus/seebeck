@@ -7,4 +7,5 @@ db_path = "/var/lib/seebeck/monitor.db"
 poll_interval_sec = 10
 poll_timeout_ms = 3000
 raw_retention_days = 30
+alert_retention_days = 365
 enable_streamable_mcp = false

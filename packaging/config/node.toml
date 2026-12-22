@@ -3,3 +3,7 @@
 
 bind = "0.0.0.0:9110"
 poll_interval_sec = 5
+
+# Addresses or networks that may read this node, besides the machine itself.
+# Empty means anyone who can reach the port.
+# allow_from = ["10.0.1.5", "10.0.2.0/24"]

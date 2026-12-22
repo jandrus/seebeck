@@ -10,8 +10,11 @@ set -euo pipefail
 #
 # Agent / headless install:
 #   sudo ./scripts/install.sh node --non-interactive --bind 0.0.0.0:9110 --allow-from 10.0.1.5
-#   sudo ./scripts/install.sh monitor --non-interactive --admin-user admin --admin-password secret \
-#     --node rig-01=http://10.0.1.11:9110
+#   sudo ./scripts/install.sh monitor --non-interactive --admin-user admin \
+#     --admin-password-file /root/seebeck-password --node rig-01=http://10.0.1.11:9110
+#
+# A password or token given as an argument is visible to every user in the process list
+# while this runs. Prefer the -file options.
 
 APT_REPO_URL="${SEEBECK_APT_URL:-https://seebeck-dev.github.io/seebeck}"
 ROLE="${1:-}"
@@ -20,7 +23,7 @@ shift || true
 NON_INTERACTIVE=0
 DRY_RUN=0
 ENABLE_SERVICE=1
-ALLOW_FROM=""
+ALLOW_FROM=()
 EXTRA_SETUP_ARGS=()
 
 usage() {
@@ -31,14 +34,19 @@ Options:
   --non-interactive         Run without interactive prompts (for AI agents / automation)
   --dry-run                 Print planned actions without making system changes
   --no-enable               Do not enable/start systemd unit automatically
-  --allow-from <IP/CIDR>    (node) Apply UFW rule allowing node port only from monitor IP
+  --allow-from <IP/CIDR>    (node, repeatable) Only answer this address, usually the monitor's.
+                            The node enforces it. If UFW is active it is also let through there.
   --bind <host:port>        Listen address passed to setup
   --interval <sec>          Sampling / poll interval passed to setup
   --admin-user <name>       (monitor) Initial admin username
-  --admin-password <pass>   (monitor) Initial admin password
+  --admin-password-file <f> (monitor) File with the initial admin password (8 characters or more)
+  --admin-password <pass>   (monitor) The same, on the command line
   --node <name=url>         (monitor, repeatable) Initial monitored node
-  --telegram-token <tok>    (monitor) Telegram Bot API token
+  --telegram-token-file <f> (monitor) File with the Telegram bot token
+  --telegram-token <tok>    (monitor) The same, on the command line
   --telegram-chat-id <id>   (monitor) Telegram Chat ID
+  --dashboard-url <url>     (monitor) Address of the web UI, for links in Telegram messages
+  --hostname <name>         (node) Name to report instead of the machine's own
   --help                    Show this message
 EOF
 }
@@ -55,11 +63,16 @@ fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --non-interactive|--dry-run|--no-enable|--help|-h) ;;
+    --*) [[ $# -ge 2 ]] || { echo "error: $1 needs a value" >&2; exit 2; } ;;
+  esac
+  case "$1" in
     --non-interactive) NON_INTERACTIVE=1; EXTRA_SETUP_ARGS+=("--non-interactive"); shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-enable) ENABLE_SERVICE=0; shift ;;
-    --allow-from) ALLOW_FROM="$2"; EXTRA_SETUP_ARGS+=("--allow-from" "$2"); shift 2 ;;
-    --bind|--interval|--admin-user|--admin-password|--node|--telegram-token|--telegram-chat-id|--hostname)
+    --allow-from) IFS=, read -ra addresses <<< "$2"; ALLOW_FROM+=("${addresses[@]}"); EXTRA_SETUP_ARGS+=("--allow-from" "$2"); shift 2 ;;
+    --bind|--interval|--admin-user|--admin-password|--admin-password-file|--node|--hostname|\
+    --telegram-token|--telegram-token-file|--telegram-chat-id|--dashboard-url)
       EXTRA_SETUP_ARGS+=("$1" "$2"); shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) echo "error: unknown option '$1'" >&2; exit 2 ;;
@@ -160,22 +173,40 @@ else
   run_cmd "${BIN_NAME}" setup --non-interactive "${EXTRA_SETUP_ARGS[@]}"
 fi
 
-if [[ "$ROLE" == "node" && -n "$ALLOW_FROM" ]] && command -v ufw >/dev/null 2>&1; then
-  echo "==> Restricting TCP 9110 in UFW to ${ALLOW_FROM}..."
-  run_cmd ufw allow from "${ALLOW_FROM}" to any port 9110 proto tcp
+# The port that setup wrote, or the one it already had.
+configured_port() {
+  local port
+  port="$(sed -n 's/^bind *= *".*:\([0-9]*\)".*/\1/p' "/etc/seebeck/${ROLE}.toml" 2>/dev/null | head -n 1 || true)"
+  echo "${port:-$1}"
+}
+
+if [[ "$ROLE" == "node" && ${#ALLOW_FROM[@]} -gt 0 ]]; then
+  PORT="$(configured_port 9110)"
+  if command -v ufw >/dev/null 2>&1 && [[ "$(ufw status 2>/dev/null)" == *"Status: active"* ]]; then
+    for address in "${ALLOW_FROM[@]}"; do
+      echo "==> Letting ${address} through UFW to TCP port ${PORT}..."
+      run_cmd ufw allow from "${address}" to any port "${PORT}" proto tcp
+    done
+  fi
 fi
 
 if [[ "$ENABLE_SERVICE" -eq 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   echo "==> Enabling and starting ${SERVICE_NAME}..."
   run_cmd systemctl daemon-reload
-  run_cmd systemctl enable --now "${SERVICE_NAME}"
-  run_cmd systemctl --no-pager status "${SERVICE_NAME}" || true
+  run_cmd systemctl enable "${SERVICE_NAME}"
+  # Not "enable --now": a service that is already running must read its new settings.
+  if ! run_cmd systemctl restart "${SERVICE_NAME}"; then
+    echo "error: ${SERVICE_NAME} did not start. See: journalctl -u ${SERVICE_NAME} -n 50" >&2
+    exit 1
+  fi
 fi
 
 if [[ "$ROLE" == "monitor" ]]; then
   LOCAL_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
-  echo "==> Seebeck Monitor ready! Open http://${LOCAL_IP:-localhost}:8080"
-  echo "    Install the bundled AI agent skill with: seebeck skill install"
+  echo "==> Seebeck Monitor is ready: http://${LOCAL_IP:-localhost}:$(configured_port 8080)"
+  echo "    No administrator yet? 'sudo seebeck setup-code' prints the code the web UI asks for."
+  echo "    To use the CLI without sudo: sudo usermod -aG seebeck ${SUDO_USER:-<user>}, then sign in again."
+  echo "    AI agent skill: seebeck skill install"
 else
-  echo "==> Seebeck Node ready! Verify with: seebeck-node doctor --json"
+  echo "==> Seebeck Node is ready. Check it with: seebeck-node doctor"
 fi

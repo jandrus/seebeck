@@ -11,7 +11,11 @@ permissions:
   id-token: write
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: checks
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -26,19 +30,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Build embedded Web UI
-        run: cd web && npm ci && npm run typecheck && npm run build
+        run: cd web && npm ci && npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.tar_arch }}-unknown-linux-gnu
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: mlugg/setup-zig@v2
         with:
           version: "0.14.0"
       - uses: taiki-e/install-action@cargo-zigbuild
-      - uses: goreleaser/nfpm-action@v2
-        with:
-          install-only: true
+      - name: Install nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.2 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build glibc 2.31 portable Linux binaries
         run: cargo zigbuild --release --workspace --target ${{ matrix.target }}
       - name: Package tarballs and .deb files
@@ -55,7 +58,8 @@ jobs:
             -C "${BIN_DIR}" seebeck-node \
             -C "${GITHUB_WORKSPACE}/packaging/config" node.toml \
             -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-node.service \
-            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-node.conf
+            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-node.conf \
+            -C "${GITHUB_WORKSPACE}" LICENSE
 
           tar -czf "dist/seebeck-monitor-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
             -C "${BIN_DIR}" seebeck \
@@ -63,7 +67,8 @@ jobs:
             -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-monitor.service \
             -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-monitor.conf \
             -C "${GITHUB_WORKSPACE}/packaging/tmpfiles" seebeck.conf \
-            -C "${GITHUB_WORKSPACE}/skills/seebeck" SKILL.md
+            -C "${GITHUB_WORKSPACE}/skills/seebeck" SKILL.md \
+            -C "${GITHUB_WORKSPACE}" LICENSE
 
           VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck-node" \
             nfpm package -f packaging/nfpm/seebeck-node.yaml -p deb -t dist/
@@ -77,18 +82,23 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
+    env:
+      # A step's `if` cannot read secrets, so it tests this instead.
+      HAS_APT_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      - name: List checksums
+        run: cd artifacts && sha256sum * > SHA256SUMS
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
       - name: Build signed static APT repository (reprepro)
-        if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+        if: env.HAS_APT_KEY == 'true'
         env:
           GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
@@ -113,7 +123,7 @@ jobs:
           gpg --export "$KEY_ID" > apt-repo/seebeck-archive-keyring.gpg
           cp scripts/install.sh apt-repo/install.sh
       - name: Deploy APT repo to GitHub Pages
-        if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+        if: env.HAS_APT_KEY == 'true'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

@@ -1,6 +1,7 @@
 # Maintainer: James <james@example.com>
+# Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
 pkgname=seebeck-monitor-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram alerter & MCP server (prebuilt)"
 arch=('x86_64' 'aarch64')
@@ -22,4 +23,5 @@ package() {
   install -Dm644 seebeck-monitor.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-monitor.conf"
   install -Dm644 seebeck.conf "${pkgdir}/usr/lib/tmpfiles.d/seebeck.conf"
   install -Dm644 SKILL.md "${pkgdir}/usr/share/seebeck/SKILL.md"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

@@ -1,13 +1,14 @@
 # Maintainer: James <james@example.com>
+# Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
 pkgbase=seebeck
 pkgname=('seebeck-node' 'seebeck-monitor')
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Agent-first, zero-Docker Linux hardware fleet monitor (stateless HTTP GET node + central monitor)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/seebeck-dev/seebeck"
 license=('MIT')
-makedepends=('cargo' 'nodejs' 'npm')
+makedepends=('cargo' 'nodejs' 'npm') # a C compiler for SQLite comes with base-devel
 options=('!lto')
 source=("${pkgbase}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
@@ -48,6 +49,7 @@ package_seebeck-node() {
   install -Dm644 packaging/config/node.toml "${pkgdir}/etc/seebeck/node.toml"
   install -Dm644 packaging/systemd/seebeck-node.service "${pkgdir}/usr/lib/systemd/system/seebeck-node.service"
   install -Dm644 packaging/sysusers/seebeck-node.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-node.conf"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
 
 package_seebeck-monitor() {
@@ -63,4 +65,5 @@ package_seebeck-monitor() {
   install -Dm644 packaging/sysusers/seebeck-monitor.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-monitor.conf"
   install -Dm644 packaging/tmpfiles/seebeck.conf "${pkgdir}/usr/lib/tmpfiles.d/seebeck.conf"
   install -Dm644 skills/seebeck/SKILL.md "${pkgdir}/usr/share/seebeck/SKILL.md"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

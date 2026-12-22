@@ -3,3 +3,7 @@ post_install() {
   echo ":: Run 'sudo seebeck setup' to create the initial admin account and add nodes,"
   echo ":: then enable the service with: sudo systemctl enable --now seebeck-monitor.service"
 }
+
+post_upgrade() {
+  echo ":: If the service is running, restart it: sudo systemctl restart seebeck-monitor.service"
+}
