@@ -85,9 +85,51 @@ export function readPolicy(form: HTMLFormElement): AlarmPolicy {
   return policy as unknown as AlarmPolicy;
 }
 
-/** What `edited` changes compared with the fleet-wide policy. */
-export function policyDifferences(fleet: AlarmPolicy, edited: AlarmPolicy): AlarmPolicyOverride {
-  return differences({ ...fleet }, { ...edited }) as AlarmPolicyOverride;
+/** What `edited` changes compared with `shown`. */
+export function policyDifferences(shown: AlarmPolicy, edited: AlarmPolicy): AlarmPolicyOverride {
+  return differences({ ...shown }, { ...edited }) as AlarmPolicyOverride;
+}
+
+type Fields = Record<string, unknown>;
+const isGroup = (v: unknown): v is Fields => v !== null && typeof v === "object";
+
+/** `policy` with the edited fields replaced and everything else as it is. */
+export function editPolicy(policy: AlarmPolicy, edits: AlarmPolicyOverride): AlarmPolicy {
+  const merge = (from: Fields, changes: Fields): Fields => {
+    const out = { ...from };
+    for (const [key, value] of Object.entries(changes)) {
+      out[key] = isGroup(value) ? merge(from[key] as Fields, value) : value;
+    }
+    return out;
+  };
+  return merge({ ...policy }, { ...edits }) as unknown as AlarmPolicy;
+}
+
+/**
+ * The own limits of a host after `edits`. A field set to the value for all hosts
+ * follows them again. Fields that were not edited stay as they are.
+ */
+export function editOverride(
+  own: AlarmPolicyOverride,
+  fleet: AlarmPolicy,
+  edits: AlarmPolicyOverride
+): AlarmPolicyOverride {
+  const merge = (from: Fields, all: Fields, changes: Fields): Fields => {
+    const out = Object.fromEntries(Object.entries(from).filter(([, v]) => v != null));
+    for (const [key, value] of Object.entries(out)) {
+      if (isGroup(value)) out[key] = merge(value, {}, {});
+    }
+    for (const [key, value] of Object.entries(changes)) {
+      if (isGroup(value)) {
+        const group = merge((out[key] ?? {}) as Fields, all[key] as Fields, value);
+        if (Object.keys(group).length > 0) out[key] = group;
+        else delete out[key];
+      } else if (value === all[key]) delete out[key];
+      else out[key] = value;
+    }
+    return out;
+  };
+  return merge({ ...own }, { ...fleet }, { ...edits }) as AlarmPolicyOverride;
 }
 
 function differences(

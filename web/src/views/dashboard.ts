@@ -396,6 +396,7 @@ function chartPanel(slot: (typeof slots)[number]): Html {
 
 export const dashboard: View = {
   title: "Dashboard",
+  showsFleet: true,
   frame: () => html`
     <div data-live="filters"></div>
     <div class="content">

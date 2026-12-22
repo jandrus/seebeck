@@ -17,6 +17,8 @@ const PERMISSIONS: [keyof UserPermissions, string][] = [
 
 export const MIN_PASSWORD = 8;
 
+let permissionChanges: Promise<unknown> = Promise.resolve();
+
 /** The same rule as the monitor's: nobody manages an account that can do more. */
 function mayManage(user: UserView): boolean {
   const me = state.auth?.user;
@@ -111,11 +113,20 @@ export const usersView: View = {
       await refresh();
     },
     permission: async (el) => {
-      const user = userOf(el);
+      const { id } = userOf(el);
       const permission = el.dataset.permission as keyof UserPermissions;
-      const permissions = { ...user.permissions, [permission]: (el as HTMLInputElement).checked };
-      await api.updateUser(user.id, { permissions });
-      toast(`Permissions of ${user.username} saved`);
+      const { checked } = el as HTMLInputElement;
+      // All permissions are saved together, so each change starts from the result of
+      // the one before, even if that is still on its way.
+      const save = async () => {
+        const user = (await api.users()).find((u) => u.id === id);
+        if (!user) throw new Error("This user no longer exists");
+        await api.updateUser(id, { permissions: { ...user.permissions, [permission]: checked } });
+        toast(`Permissions of ${user.username} saved`);
+      };
+      const saved = permissionChanges.then(save);
+      permissionChanges = saved.catch(() => undefined);
+      await saved;
       await refresh();
     },
     role: async (el) => {

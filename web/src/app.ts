@@ -2,7 +2,7 @@ import { requireAccount } from "./account";
 import { api, ApiError } from "./api";
 import { byId, errorText, flag, html, show, type Html } from "./dom";
 import { duration } from "./format";
-import { can, mayView, state, type ViewId } from "./state";
+import { can, hasAccess, mayView, state, type ViewId } from "./state";
 import type { View } from "./view";
 import { agents } from "./views/agents";
 import { alerts } from "./views/alerts";
@@ -52,14 +52,24 @@ let drawn = { view: "", audience: "", signedIn: false };
 
 function audience(): string {
   const user = state.auth?.user;
-  if (!mayView()) return "nobody";
+  if (!hasAccess()) return "nobody";
   return user ? `${user.id} ${user.role} ${JSON.stringify(user.permissions)}` : "anonymous";
+}
+
+const mayOpen = (view: View) => hasAccess() && (mayView() || !view.showsFleet);
+
+function frame(): Html {
+  if (mayOpen(currentView())) return currentView().frame();
+  if (!hasAccess()) return html``;
+  return html`<div class="content"><div class="panel"><div class="empty-state">
+    Your account may not view the dashboard. An administrator can allow it.
+  </div></div></div>`;
 }
 
 /** Draws the whole view again. Only call this when nothing typed can be lost. */
 export function redrawView(): void {
   drawn = { view: state.view, audience: audience(), signedIn: !!state.auth?.user };
-  byId("view").innerHTML = mayView() ? currentView().frame().text : "";
+  byId("view").innerHTML = frame().text;
   document.title = `${currentView().title} · Seebeck`;
   draw();
 }
@@ -73,7 +83,7 @@ function draw(): void {
     const part = view.live?.[el.dataset.live!];
     if (part) show(el, part());
   }
-  if (byId("view").childElementCount > 0) view.drawn?.();
+  if (mayOpen(view)) view.drawn?.();
 }
 
 const ICONS: Record<ViewId, [label: string, icon: Html]> = {
@@ -134,15 +144,14 @@ function banner(): Html {
 async function load(): Promise<void> {
   try {
     state.auth = await api.authStatus();
-    if (mayView()) {
-      [state.summary, state.gpus, state.silences, state.settings] = await Promise.all([
-        api.summary(),
-        api.gpus(),
-        api.silences(),
-        state.auth.authenticated ? api.settings() : {},
-      ]);
-      await currentView().load?.();
-    }
+    const view = mayView();
+    [state.summary, state.gpus, state.silences, state.settings] = await Promise.all([
+      view ? api.summary() : null,
+      view ? api.gpus() : [],
+      view ? api.silences() : [],
+      state.auth.authenticated ? api.settings() : {},
+    ]);
+    if (mayOpen(currentView())) await currentView().load?.();
     state.failure = null;
     state.updatedAt = new Date();
   } catch (e) {

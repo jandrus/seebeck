@@ -3,7 +3,15 @@ import { redrawView, refresh } from "../app";
 import { confirmDialog, field, isChecked, openDialog } from "../dialog";
 import { byId, errorText, flag, html, toast, type Html } from "../dom";
 import { count, statusPill } from "../format";
-import { changedFields, LEVEL_RULES, OTHER_RULES, policyDifferences, readPolicy } from "../policy";
+import {
+  changedFields,
+  editOverride,
+  editPolicy,
+  LEVEL_RULES,
+  OTHER_RULES,
+  policyDifferences,
+  readPolicy,
+} from "../policy";
 import type { AlarmPolicy, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
 import { can, state } from "../state";
 import type { View } from "../view";
@@ -19,6 +27,8 @@ const TABS: { id: SettingsTab; label: string; permission: Parameters<typeof can>
 let tab: SettingsTab = "alarms";
 /** The host whose alarms are being edited, or null for the whole fleet. */
 let alarmHost: string | null = null;
+/** The limits as the form on the page showed them, to tell what was edited. */
+let shownPolicy: AlarmPolicy | null = null;
 
 export function openTab(id: SettingsTab): void {
   tab = id;
@@ -31,9 +41,12 @@ function alarmsForm(): Html {
   if (!fleet) return html`<div class="empty-state">Loading…</div>`;
   const override = state.settings.host_overrides?.find((o) => o.host === alarmHost);
   const policy = override?.effective ?? fleet;
+  shownPolicy = policy;
   const changed = new Set(override ? changedFields(override.overrides) : []);
-  const hosts = state.summary?.hosts ?? [];
   const customised = new Set(state.settings.host_overrides?.map((o) => o.host));
+  // An account that may not view the dashboard still needs the names it may edit.
+  const hosts =
+    state.summary?.hosts.map((h) => h.host) ?? state.settings.nodes?.map((n) => n.name) ?? [...customised];
 
   const input = (name: string, label: string, value: number, decimals: boolean) => html`
     <div class="field grow ${changed.has(name) && "changed"}">
@@ -48,7 +61,7 @@ function alarmsForm(): Html {
       <div class="field"><label for="alarmHost">Limits for</label>
         <select id="alarmHost" data-change="alarmHost">
           <option value="">All hosts</option>
-          ${hosts.map(({ host }) => html`<option value="${host}"${flag("selected", host === alarmHost)}>${host}${customised.has(host) && " (own limits)"}</option>`)}
+          ${hosts.map((host) => html`<option value="${host}"${flag("selected", host === alarmHost)}>${host}${customised.has(host) && " (own limits)"}</option>`)}
         </select></div>
       <p class="panel-sub grow">${
         alarmHost === null
@@ -84,15 +97,18 @@ function alarmsForm(): Html {
 }
 
 async function saveAlarms(form: HTMLFormElement): Promise<void> {
-  const edited: AlarmPolicy = readPolicy(form);
+  if (!shownPolicy) return;
+  // Somebody else may have changed other limits since this form was drawn, so only
+  // what was edited here is applied to the limits as they are now.
+  const edits = policyDifferences(shownPolicy, readPolicy(form));
+  const { alarms: fleet, host_overrides } = await api.settings();
+  if (!fleet) throw new Error("You may no longer change alarms");
   if (alarmHost === null) {
-    await api.saveAlarms(edited);
+    await api.saveAlarms(editPolicy(fleet, edits));
     toast("Limits saved");
   } else {
-    // Compare with the limits as they are now, not as they were when this was opened.
-    const fleet = (await api.settings()).alarms;
-    if (!fleet) throw new Error("You may no longer change alarms");
-    const overrides = policyDifferences(fleet, edited);
+    const own = host_overrides?.find((o) => o.host === alarmHost)?.overrides ?? {};
+    const overrides = editOverride(own, fleet, edits);
     const n = changedFields(overrides).length;
     if (n === 0) await api.deleteHostAlarms(alarmHost);
     else await api.saveHostAlarms(alarmHost, overrides);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flag, html } from "../src/dom.ts";
-import { changedFields, policyDifferences, readPolicy } from "../src/policy.ts";
+import { changedFields, editOverride, editPolicy, policyDifferences, readPolicy } from "../src/policy.ts";
 import { axisTicks, colorSlots, segments, windowSeconds } from "../src/series.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
@@ -70,4 +70,23 @@ test("an empty limit is an error and never a zero", () => {
     hysteresis_c: 2,
   });
   assert.throws(() => readPolicy(form([{ ...warn, valueAsNumber: NaN }])), /needs a number/);
+});
+
+test("saving changes only what was edited, whatever happened to the limits meanwhile", () => {
+  // The form showed `fleet`. Then somebody else changed the limits for all hosts.
+  const shown = { cpu_temp: pair, gpu_temp: pair, hysteresis_c: 2 } as never;
+  const now = { cpu_temp: { ...pair, warn: 70 }, gpu_temp: { ...pair, crit: 85 }, hysteresis_c: 2 } as never;
+  const edits = policyDifferences(shown, { cpu_temp: pair, gpu_temp: { ...pair, warn: 60 }, hysteresis_c: 2 } as never);
+
+  assert.deepEqual(editOverride({}, now, edits), { gpu_temp: { warn: 60 } });
+  assert.deepEqual(editPolicy(now, edits), {
+    cpu_temp: { ...pair, warn: 70 },
+    gpu_temp: { ...pair, warn: 60, crit: 85 },
+    hysteresis_c: 2,
+  });
+
+  // Own limits that were not touched stay. One set back to the value for all is dropped.
+  const own = { cpu_temp: { warn: 65, crit: null }, gpu_temp: { warn: 50 }, hysteresis_c: 1 } as never;
+  const back = { gpu_temp: { warn: 80 }, hysteresis_c: 3 } as never;
+  assert.deepEqual(editOverride(own, now, back), { cpu_temp: { warn: 65 }, hysteresis_c: 3 });
 });

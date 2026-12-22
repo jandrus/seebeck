@@ -6,6 +6,8 @@ export type Submit = (form: HTMLFormElement) => Promise<void>;
 /** One page of the application. */
 export interface View {
   title: string;
+  /** Shows the fleet, so the account must be allowed to view the dashboard. */
+  showsFleet?: boolean;
   /**
    * The part that is drawn once. Forms belong here, because a refresh of the data
    * never touches it. It marks places for live parts with `data-live="name"`.

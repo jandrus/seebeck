@@ -39,7 +39,15 @@ export function can(permission: keyof UserPermissions): boolean {
   return !!user && (user.role === "admin" || user.permissions[permission]);
 }
 
-/** Whether this account may look at the fleet at all. */
+/** Whether there is anything to show: a signed-in user, or open viewing. */
+export function hasAccess(): boolean {
+  return !!state.auth?.has_users && (!!state.auth.user || state.auth.allow_anonymous_view);
+}
+
+/**
+ * Whether the fleet may be shown. The monitor asks a signed-in user for the
+ * permission even while anyone else may look without an account.
+ */
 export function mayView(): boolean {
-  return !!state.auth?.has_users && (state.auth.allow_anonymous_view || can("view_dashboard"));
+  return hasAccess() && (!state.auth?.user || can("view_dashboard"));
 }

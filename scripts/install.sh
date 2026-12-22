@@ -36,6 +36,7 @@ Options:
   --no-enable               Do not enable/start systemd unit automatically
   --allow-from <IP/CIDR>    (node, repeatable) Only answer this address, usually the monitor's.
                             The node enforces it. If UFW is active it is also let through there.
+                            The word "any" removes an earlier limit.
   --bind <host:port>        Listen address passed to setup
   --interval <sec>          Sampling / poll interval passed to setup
   --admin-user <name>       (monitor) Initial admin username
@@ -67,10 +68,17 @@ while [[ $# -gt 0 ]]; do
     --*) [[ $# -ge 2 ]] || { echo "error: $1 needs a value" >&2; exit 2; } ;;
   esac
   case "$1" in
+    --allow-from|--hostname)
+      [[ "$ROLE" == node ]] || { echo "error: $1 is an option of the node, not the monitor" >&2; exit 2; } ;;
+    --admin-user|--admin-password|--admin-password-file|--node|--dashboard-url|\
+    --telegram-token|--telegram-token-file|--telegram-chat-id)
+      [[ "$ROLE" == monitor ]] || { echo "error: $1 is an option of the monitor, not the node" >&2; exit 2; } ;;
+  esac
+  case "$1" in
+    --allow-from) IFS=, read -ra addresses <<< "$2"; ALLOW_FROM+=("${addresses[@]}"); EXTRA_SETUP_ARGS+=("--allow-from" "$2"); shift 2 ;;
     --non-interactive) NON_INTERACTIVE=1; EXTRA_SETUP_ARGS+=("--non-interactive"); shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-enable) ENABLE_SERVICE=0; shift ;;
-    --allow-from) IFS=, read -ra addresses <<< "$2"; ALLOW_FROM+=("${addresses[@]}"); EXTRA_SETUP_ARGS+=("--allow-from" "$2"); shift 2 ;;
     --bind|--interval|--admin-user|--admin-password|--admin-password-file|--node|--hostname|\
     --telegram-token|--telegram-token-file|--telegram-chat-id|--dashboard-url)
       EXTRA_SETUP_ARGS+=("$1" "$2"); shift 2 ;;
@@ -137,7 +145,10 @@ EOF
   fi
 
   run_cmd apt-get update
-  run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y "${PKG_NAME}"
+  # Setup edits the packaged config file. Without these options dpkg asks whether to
+  # keep the edited one, and fails when there is no terminal to answer on.
+  run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${PKG_NAME}"
 }
 
 install_arch() {
@@ -167,7 +178,7 @@ esac
 echo "==> Running ${BIN_NAME} setup..."
 if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
   run_cmd "${BIN_NAME}" setup "${EXTRA_SETUP_ARGS[@]}"
-elif [[ -r /dev/tty ]]; then
+elif { : < /dev/tty; } 2>/dev/null; then # readable is not enough: it must open
   run_cmd "${BIN_NAME}" setup "${EXTRA_SETUP_ARGS[@]}" < /dev/tty
 else
   run_cmd "${BIN_NAME}" setup --non-interactive "${EXTRA_SETUP_ARGS[@]}"

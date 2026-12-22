@@ -44,7 +44,7 @@ function silences(): Html {
           <td>${s.host ?? "All hosts"}</td>
           <td>${s.kind ? KIND_LABELS[s.kind] : "Every condition"}</td>
           <td class="wrap">${s.reason}</td>
-          <td>${s.created_by}</td>
+          <td>${s.created_by || "–"}</td>
           <td>${dateTime(s.ends_at)}</td>
           <td>${can("manage_silences") && html`<button class="btn small" data-action="endSilence" data-id="${s.id}" data-key="silence-${s.id}">End now</button>`}</td>
         </tr>`
@@ -97,6 +97,7 @@ function silenceForm(): Html {
 
 export const alerts: View = {
   title: "Alerts",
+  showsFleet: true,
   frame: () => html`<div class="content">
     <section class="panel">
       <div class="panel-header"><h2 class="panel-title">Active alarms</h2></div>
