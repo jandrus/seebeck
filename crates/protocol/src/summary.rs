@@ -3,16 +3,34 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuVendor, GpuMetrics, NodeSnapshot,
+    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor, GpuMetrics,
+    MemoryMetrics, NodeSnapshot, SensorError, UnsupportedReading,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HostStatus {
+    /// Reporting, with no active alert.
     Online,
+    /// Reporting, with an active warning.
     Degraded,
+    /// Reporting, with an active critical alert.
     Critical,
+    /// Polls are failing.
     Offline,
+    /// The last readings are too old to describe the host now.
+    Stale,
+    /// Added, but not polled successfully yet.
+    Pending,
+    /// Not monitored.
+    Disabled,
+}
+
+impl HostStatus {
+    /// True when the host's latest readings describe it now.
+    pub fn is_reporting(self) -> bool {
+        matches!(self, Self::Online | Self::Degraded | Self::Critical)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -21,18 +39,35 @@ pub enum FleetStatus {
     Healthy,
     Degraded,
     Critical,
+    /// Nothing can be said: polling has stopped, or no host is monitored.
+    Unknown,
 }
 
+/// Something wrong with the monitor itself rather than with a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MonitorProblem {
+    /// Stable code, e.g. "polling_stopped", "storage_write_failed", "notifications_failing".
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FleetCounts {
+    /// Enabled hosts. Disabled hosts are counted only in `disabled_hosts`.
     pub total_hosts: usize,
+    /// Hosts whose latest readings are current, whatever their alerts.
     pub online_hosts: usize,
     pub offline_hosts: usize,
+    pub stale_hosts: usize,
+    pub pending_hosts: usize,
+    pub disabled_hosts: usize,
     pub total_gpus: usize,
     pub nvidia_gpus: usize,
     pub amd_gpus: usize,
     pub mixed_gpu_hosts: usize,
+    /// Firing alerts that are not silenced.
     pub firing_alerts: usize,
+    pub silenced_alerts: usize,
     pub sensor_errors: usize,
 }
 
@@ -50,13 +85,17 @@ pub struct AnomalyItem {
     pub threshold: Option<f64>,
     pub message: String,
     pub since: DateTime<Utc>,
+    pub no_data: bool,
+    pub silenced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HostRollup {
     pub id: i64,
     pub host: String,
-    pub url: String,
+    /// Present only for callers who may manage nodes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub status: HostStatus,
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,8 +126,16 @@ pub struct HostRollup {
     pub scrape_latency_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<DateTime<Utc>>,
+    /// Seconds since a poll last succeeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_age_sec: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostList {
+    pub hosts: Vec<HostRollup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -96,17 +143,62 @@ pub struct FleetSummary {
     pub schema_version: u32,
     pub generated_at: DateTime<Utc>,
     pub fleet_status: FleetStatus,
+    #[serde(default)]
+    pub problems: Vec<MonitorProblem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_poll_completed_at: Option<DateTime<Utc>>,
     pub counts: FleetCounts,
+    /// Every firing alert, critical first. Silenced ones come last and do not affect `fleet_status`.
     pub anomalies: Vec<AnomalyItem>,
     pub hosts: Vec<HostRollup>,
+}
+
+/// One host in [`FleetOverview`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostBrief {
+    pub host: String,
+    pub status: HostStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem_pct: Option<f64>,
+    pub gpu_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_gpu_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_age_sec: Option<u64>,
+}
+
+/// Result of the MCP tool `get_fleet_summary`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FleetOverview {
+    pub fleet_status: FleetStatus,
+    pub problems: Vec<MonitorProblem>,
+    pub counts: FleetCounts,
+    pub anomalies: Vec<AnomalyItem>,
+    /// Anomalies left out of the concise form. Use `list_alerts` to read them.
+    pub anomalies_omitted: usize,
+    pub hosts: Vec<HostBrief>,
+    /// The full summary, only for `response_format: "detailed"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<FleetSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FleetGpuEntry {
     pub host: String,
     pub host_status: HostStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
     #[serde(flatten)]
     pub gpu: GpuMetrics,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GpuList {
+    pub gpus: Vec<FleetGpuEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -115,13 +207,43 @@ pub struct HostDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<NodeSnapshot>,
     pub active_alerts: Vec<AlertEvent>,
-    pub effective_policy: AlarmPolicy,
+    /// Present only for callers who may manage alarms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_policy: Option<AlarmPolicy>,
+}
+
+/// Result of the MCP tool `inspect_host`. Sections that were not asked for are absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostInspection {
+    pub host: String,
+    pub status: HostStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_age_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub sensor_errors: Vec<SensorError>,
+    pub unsupported: Vec<UnsupportedReading>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<CpuMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<Vec<GpuMetrics>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<AlertEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<AlarmPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HistoryPoint {
     pub ts: DateTime<Utc>,
+    /// Average over the bucket.
     pub value: f64,
+    pub min: f64,
+    pub max: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -130,7 +252,13 @@ pub struct MetricHistoryResponse {
     pub metric: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_index: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_id: Option<String>,
     pub window: String,
+    /// Width of each point. Buckets without samples are left out, so gaps are visible.
+    pub bucket_sec: u64,
+    /// Raw samples in the window. `min`, `avg`, `p95` and `max` are computed from these.
+    pub samples: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,8 +281,18 @@ pub struct CompareHostEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CompareHostsResult {
+    pub entries: Vec<CompareHostEntry>,
+    /// Hosts left out because they are not reporting current readings.
+    pub hosts_not_reporting: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SensorMatch {
     pub host: String,
+    pub host_status: HostStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
     pub sensor_type: String,
     pub device: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,9 +305,22 @@ pub struct SensorMatch {
     pub vram_pct: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SensorSearchResult {
+    pub matches: Vec<SensorMatch>,
+    /// Hosts left out because they are not reporting current readings.
+    pub hosts_not_reporting: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MonitorHealth {
+    /// "ok", "degraded" (running with a problem) or "failing" (not monitoring).
     pub status: String,
+    pub problems: Vec<MonitorProblem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_poll_completed_at: Option<DateTime<Utc>>,
+    /// Notifications waiting to be delivered.
+    pub notifications_pending: usize,
     pub version: String,
     pub schema_version: u32,
     pub uptime_sec: u64,

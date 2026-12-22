@@ -1,0 +1,59 @@
+{
+  "cpu_temp": {
+    "enabled": true,
+    "warn": 60.0,
+    "crit": 150.0,
+    "for_sec": 0
+  },
+  "gpu_temp": {
+    "enabled": true,
+    "warn": 80.0,
+    "crit": 85.0,
+    "for_sec": 120
+  },
+  "gpu_hotspot_temp": {
+    "enabled": true,
+    "warn": 95.0,
+    "crit": 105.0,
+    "for_sec": 120
+  },
+  "cpu_usage_pct": {
+    "enabled": true,
+    "warn": 90.0,
+    "crit": 98.0,
+    "for_sec": 300
+  },
+  "memory_usage_pct": {
+    "enabled": true,
+    "warn": 85.0,
+    "crit": 95.0,
+    "for_sec": 120
+  },
+  "gpu_usage_high_pct": {
+    "enabled": false,
+    "warn": 95.0,
+    "crit": 99.0,
+    "for_sec": 600
+  },
+  "gpu_usage_idle_enabled": false,
+  "gpu_usage_idle_below_pct": 5.0,
+  "gpu_usage_idle_for_sec": 1800,
+  "gpu_vram_pct": {
+    "enabled": true,
+    "warn": 90.0,
+    "crit": 98.0,
+    "for_sec": 120
+  },
+  "offline_enabled": true,
+  "offline_after_failures": 5,
+  "offline_after_sec": 60,
+  "sensor_error_enabled": true,
+  "sensor_error_for_sec": 60,
+  "hardware_drop_enabled": true,
+  "stale_telemetry_enabled": true,
+  "stale_after_sec": 90,
+  "high_latency_ms": 2500,
+  "hysteresis_c": 2.0,
+  "hysteresis_pct": 3.0,
+  "renotify_interval_min": 60
+}

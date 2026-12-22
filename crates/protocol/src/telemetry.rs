@@ -41,6 +41,16 @@ pub struct SensorError {
     pub message: String,
 }
 
+/// A reading this hardware or driver cannot supply. This is a capability, not a fault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnsupportedReading {
+    /// Name of the missing reading (e.g. "cpu.temp_c", "gpu").
+    pub reading: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TempSensorReading {
     pub chip: String,
@@ -107,6 +117,32 @@ pub struct GpuMetrics {
     pub fan_pct: Option<f64>,
 }
 
+impl GpuMetrics {
+    /// Identity that survives renumbering when another GPU disappears.
+    /// `index` is only a display position.
+    pub fn stable_id(&self) -> String {
+        match (&self.uuid, &self.pci_bus_id) {
+            (Some(uuid), _) => uuid.clone(),
+            (None, Some(pci)) => format!("pci:{pci}"),
+            (None, None) => format!("index:{}", self.index),
+        }
+    }
+
+    /// The same device with every measurement removed.
+    pub fn without_readings(mut self) -> Self {
+        self.temp_c = None;
+        self.hotspot_temp_c = None;
+        self.memory_temp_c = None;
+        self.util_pct = None;
+        self.vram_used_bytes = None;
+        self.vram_total_bytes = None;
+        self.vram_pct = None;
+        self.power_watts = None;
+        self.fan_pct = None;
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeSnapshot {
     pub schema_version: u32,
@@ -115,12 +151,20 @@ pub struct NodeSnapshot {
     pub os_pretty: String,
     pub kernel: String,
     pub uptime_sec: u64,
+    /// Node clock when the newest reading was taken. It stops advancing if sampling stops.
     pub collected_at: DateTime<Utc>,
+    /// How often this node samples its sensors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_interval_sec: Option<u64>,
     pub cpu: CpuMetrics,
     pub memory: MemoryMetrics,
     pub gpus: Vec<GpuMetrics>,
+    /// Reads that should have worked and failed.
     #[serde(default)]
     pub sensor_errors: Vec<SensorError>,
+    /// Readings this machine cannot supply.
+    #[serde(default)]
+    pub unsupported: Vec<UnsupportedReading>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -170,12 +214,14 @@ impl From<&NodeSnapshot> for NodeSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeHealth {
+    /// "starting", "ok", "degraded" (a GPU source stalled) or "stalled".
     pub status: String,
     pub version: String,
     pub ready: bool,
     pub hostname: String,
     pub uptime_sec: u64,
     pub last_collected_at: Option<DateTime<Utc>>,
+    pub snapshot_age_sec: Option<u64>,
     pub sensor_error_count: usize,
 }
 

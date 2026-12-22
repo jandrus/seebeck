@@ -2,109 +2,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ThresholdPair {
-    pub enabled: bool,
-    pub warn: f64,
-    pub crit: f64,
-    pub for_sec: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct AlarmPolicy {
-    pub cpu_temp: ThresholdPair,
-    pub gpu_temp: ThresholdPair,
-    pub gpu_hotspot_temp: ThresholdPair,
-    pub cpu_usage_pct: ThresholdPair,
-    pub memory_usage_pct: ThresholdPair,
-    pub gpu_usage_high_pct: ThresholdPair,
-    pub gpu_usage_idle_enabled: bool,
-    pub gpu_usage_idle_below_pct: f64,
-    pub gpu_usage_idle_for_sec: u64,
-    pub gpu_vram_pct: ThresholdPair,
-    pub offline_enabled: bool,
-    pub offline_after_failures: u32,
-    pub offline_after_sec: u64,
-    pub sensor_error_enabled: bool,
-    pub sensor_error_for_sec: u64,
-    pub hardware_drop_enabled: bool,
-    pub stale_telemetry_enabled: bool,
-    pub stale_after_sec: u64,
-    pub high_latency_ms: u64,
-    pub hysteresis_c: f64,
-    pub hysteresis_pct: f64,
-    pub renotify_interval_min: u32,
-}
-
-impl Default for AlarmPolicy {
-    fn default() -> Self {
-        Self {
-            cpu_temp: ThresholdPair {
-                enabled: true,
-                warn: 80.0,
-                crit: 90.0,
-                for_sec: 120,
-            },
-            gpu_temp: ThresholdPair {
-                enabled: true,
-                warn: 80.0,
-                crit: 85.0,
-                for_sec: 120,
-            },
-            gpu_hotspot_temp: ThresholdPair {
-                enabled: true,
-                warn: 95.0,
-                crit: 105.0,
-                for_sec: 120,
-            },
-            cpu_usage_pct: ThresholdPair {
-                enabled: true,
-                warn: 90.0,
-                crit: 98.0,
-                for_sec: 300,
-            },
-            memory_usage_pct: ThresholdPair {
-                enabled: true,
-                warn: 85.0,
-                crit: 95.0,
-                for_sec: 120,
-            },
-            gpu_usage_high_pct: ThresholdPair {
-                enabled: false,
-                warn: 95.0,
-                crit: 99.0,
-                for_sec: 600,
-            },
-            gpu_usage_idle_enabled: false,
-            gpu_usage_idle_below_pct: 5.0,
-            gpu_usage_idle_for_sec: 1800,
-            gpu_vram_pct: ThresholdPair {
-                enabled: true,
-                warn: 90.0,
-                crit: 98.0,
-                for_sec: 120,
-            },
-            offline_enabled: true,
-            offline_after_failures: 3,
-            offline_after_sec: 60,
-            sensor_error_enabled: true,
-            sensor_error_for_sec: 60,
-            hardware_drop_enabled: true,
-            stale_telemetry_enabled: true,
-            stale_after_sec: 90,
-            high_latency_ms: 2500,
-            hysteresis_c: 2.0,
-            hysteresis_pct: 3.0,
-            renotify_interval_min: 60,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct HostAlarmOverride {
-    pub host: String,
-    pub policy: AlarmPolicy,
-}
+use crate::{AlarmPolicy, HostAlarmOverride, NodeSnapshot};
 
 /// Redacted view of Telegram settings. Never contains the raw bot token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -196,12 +94,24 @@ pub struct ProbeNodeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProbeNodeResponse {
+    pub latency_ms: u64,
+    pub snapshot: NodeSnapshot,
+}
+
+/// Settings the caller may see. A section is absent without its `manage_*` permission.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct MonitorSettingsView {
-    pub access: AccessSettings,
-    pub alarms: AlarmPolicy,
-    pub telegram: TelegramSettingsView,
-    pub nodes: Vec<NodeConfigEntry>,
-    pub host_overrides: Vec<HostAlarmOverride>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alarms: Option<AlarmPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<TelegramSettingsView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<NodeConfigEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_overrides: Option<Vec<HostAlarmOverride>>,
 }
 
 pub fn redact_secret_hint(secret: &str) -> Option<String> {

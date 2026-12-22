@@ -33,6 +33,17 @@ pub enum AlertConditionKind {
     SensorError,
     HardwareDropped,
     StaleTelemetry,
+    ClockSkew,
+}
+
+/// Why an incident closed. Only `recovered` means a fresh reading was back to normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertResolution {
+    Recovered,
+    RuleDisabled,
+    HostDisabled,
+    DeviceRemoved,
 }
 
 impl AlertConditionKind {
@@ -50,6 +61,7 @@ impl AlertConditionKind {
             Self::SensorError => "sensor_error",
             Self::HardwareDropped => "hardware_dropped",
             Self::StaleTelemetry => "stale_telemetry",
+            Self::ClockSkew => "clock_skew",
         }
     }
 }
@@ -71,10 +83,20 @@ pub struct AlertEvent {
     pub threshold: Option<f64>,
     pub message: String,
     pub started_at: DateTime<Utc>,
+    /// When a fresh reading last confirmed this condition.
     pub last_seen_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<AlertResolution>,
+    /// Still firing, but no fresh reading confirms or clears it.
+    pub no_data: bool,
     pub silenced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlertList {
+    pub alerts: Vec<AlertEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -88,6 +110,11 @@ pub struct SilenceRecord {
     pub created_by: String,
     pub starts_at: DateTime<Utc>,
     pub ends_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SilenceList {
+    pub silences: Vec<SilenceRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

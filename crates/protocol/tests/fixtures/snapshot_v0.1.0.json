@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "node_version": "0.1.0",
+  "hostname": "rig-01",
+  "os_pretty": "CachyOS",
+  "kernel": "6.12.0",
+  "uptime_sec": 982157,
+  "collected_at": "2026-12-22T18:29:13.186746089Z",
+  "cpu": {
+    "model": "AMD Ryzen 9 7900X3D 12-Core Processor",
+    "vendor": "amd",
+    "logical_cores": 24,
+    "physical_cores": 12,
+    "usage_pct": 0.5,
+    "temp_c": 41.1,
+    "temp_source": "k10temp/Tctl",
+    "sensors": [
+      {
+        "chip": "k10temp",
+        "label": "Tctl",
+        "temp_c": 41.1
+      },
+      {
+        "chip": "k10temp",
+        "label": "Tccd1",
+        "temp_c": 33.4
+      },
+      {
+        "chip": "k10temp",
+        "label": "Tccd2",
+        "temp_c": 31.1
+      }
+    ]
+  },
+  "memory": {
+    "total_bytes": 67104751616,
+    "used_bytes": 14741458944,
+    "available_bytes": 52363292672,
+    "usage_pct": 22.0
+  },
+  "gpus": [
+    {
+      "index": 0,
+      "vendor": "nvidia",
+      "model": "NVIDIA GeForce RTX 3080",
+      "uuid": "GPU-00000000-1111-2222-3333-444444444444",
+      "pci_bus_id": "00000000:01:00.0",
+      "power_state": "active",
+      "temp_c": 32.0,
+      "util_pct": 0.0,
+      "vram_used_bytes": 22085632,
+      "vram_total_bytes": 10737418240,
+      "vram_pct": 0.2,
+      "power_watts": 25.7,
+      "fan_pct": 0.0
+    }
+  ],
+  "sensor_errors": []
+}

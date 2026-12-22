@@ -1,0 +1,638 @@
+// Generated from crates/protocol. Do not edit.
+// Update: UPDATE_WEB_TYPES=1 cargo test -p seebeck-protocol --test web_types
+
+export interface AccessSettings {
+  allow_anonymous_view: boolean;
+}
+
+/** Alarm rules. Every field is required here, because a PUT replaces the whole
+ * policy. Use [`AlarmPolicy::from_stored`] for policies written by other versions. */
+export interface AlarmPolicy {
+  clock_skew_enabled: boolean;
+  clock_skew_max_sec: number;
+  cpu_temp: ThresholdPair;
+  cpu_usage_pct: ThresholdPair;
+  gpu_hotspot_temp: ThresholdPair;
+  gpu_temp: ThresholdPair;
+  gpu_usage_high_pct: ThresholdPair;
+  gpu_usage_idle_below_pct: number;
+  gpu_usage_idle_enabled: boolean;
+  gpu_usage_idle_for_sec: number;
+  gpu_vram_pct: ThresholdPair;
+  hardware_drop_enabled: boolean;
+  high_latency_ms: number;
+  hysteresis_c: number;
+  hysteresis_pct: number;
+  memory_usage_pct: ThresholdPair;
+  offline_after_failures: number;
+  offline_after_sec: number;
+  offline_enabled: boolean;
+  /** 0 turns reminders off. */
+  renotify_interval_min: number;
+  sensor_error_enabled: boolean;
+  sensor_error_for_sec: number;
+  stale_after_sec: number;
+  stale_telemetry_enabled: boolean;
+}
+
+/** One host's differences from the fleet-wide policy. Anything omitted follows it. */
+export interface AlarmPolicyOverride {
+  clock_skew_enabled?: boolean | null;
+  clock_skew_max_sec?: number | null;
+  cpu_temp?: ThresholdOverride | null;
+  cpu_usage_pct?: ThresholdOverride | null;
+  gpu_hotspot_temp?: ThresholdOverride | null;
+  gpu_temp?: ThresholdOverride | null;
+  gpu_usage_high_pct?: ThresholdOverride | null;
+  gpu_usage_idle_below_pct?: number | null;
+  gpu_usage_idle_enabled?: boolean | null;
+  gpu_usage_idle_for_sec?: number | null;
+  gpu_vram_pct?: ThresholdOverride | null;
+  hardware_drop_enabled?: boolean | null;
+  high_latency_ms?: number | null;
+  hysteresis_c?: number | null;
+  hysteresis_pct?: number | null;
+  memory_usage_pct?: ThresholdOverride | null;
+  offline_after_failures?: number | null;
+  offline_after_sec?: number | null;
+  offline_enabled?: boolean | null;
+  renotify_interval_min?: number | null;
+  sensor_error_enabled?: boolean | null;
+  sensor_error_for_sec?: number | null;
+  stale_after_sec?: number | null;
+  stale_telemetry_enabled?: boolean | null;
+}
+
+export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew";
+
+export interface AlertEvent {
+  device?: string | null;
+  fingerprint: string;
+  host: string;
+  id: number;
+  kind: AlertConditionKind;
+  /** When a fresh reading last confirmed this condition. */
+  last_seen_at: string;
+  message: string;
+  metric: string;
+  /** Still firing, but no fresh reading confirms or clears it. */
+  no_data: boolean;
+  resolution?: AlertResolution | null;
+  resolved_at?: string | null;
+  severity: AlertSeverity;
+  silenced: boolean;
+  started_at: string;
+  state: AlertState;
+  threshold?: number | null;
+  value?: number | null;
+}
+
+export interface AlertList {
+  alerts: AlertEvent[];
+}
+
+/** Why an incident closed. Only `recovered` means a fresh reading was back to normal. */
+export type AlertResolution = "recovered" | "rule_disabled" | "host_disabled" | "device_removed";
+
+export type AlertSeverity = "warning" | "critical";
+
+export type AlertState = "firing" | "resolved";
+
+export interface AnomalyItem {
+  device?: string | null;
+  host: string;
+  kind: AlertConditionKind;
+  message: string;
+  metric: string;
+  no_data: boolean;
+  severity: AlertSeverity;
+  silenced: boolean;
+  since: string;
+  threshold?: number | null;
+  value?: number | null;
+}
+
+export interface AuthStatus {
+  allow_anonymous_view: boolean;
+  authenticated: boolean;
+  has_users: boolean;
+  user?: UserView | null;
+}
+
+export interface BootstrapAdminRequest {
+  password: string;
+  /** Single-use code from the monitor's log or `sudo seebeck setup-code`. */
+  setup_code: string;
+  username: string;
+}
+
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export type CheckStatus = "ok" | "warn" | "error";
+
+export interface CliError {
+  code: string;
+  hint?: string | null;
+  message: string;
+}
+
+export interface CompareHostEntry {
+  device?: string | null;
+  host: string;
+  metric: string;
+  status: HostStatus;
+  value: number;
+}
+
+export interface CompareHostsResult {
+  entries: CompareHostEntry[];
+  /** Hosts left out because they are not reporting current readings. */
+  hosts_not_reporting: string[];
+}
+
+export interface CpuMetrics {
+  logical_cores: number;
+  model: string;
+  physical_cores?: number | null;
+  sensors?: TempSensorReading[];
+  temp_c?: number | null;
+  temp_source?: string | null;
+  usage_pct?: number | null;
+  vendor: CpuVendor;
+}
+
+export type CpuVendor = "intel" | "amd" | "arm" | "unknown";
+
+export interface CreateSilenceRequest {
+  duration_minutes: number;
+  host?: string | null;
+  kind?: AlertConditionKind | null;
+  reason: string;
+}
+
+export interface CreateUserRequest {
+  password: string;
+  permissions?: UserPermissions | null;
+  role?: UserRole;
+  username: string;
+}
+
+export interface DoctorCheck {
+  detail: string;
+  name: string;
+  status: CheckStatus;
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[];
+  component: string;
+  ok: boolean;
+  version: string;
+}
+
+export interface FleetCounts {
+  amd_gpus: number;
+  disabled_hosts: number;
+  /** Firing alerts that are not silenced. */
+  firing_alerts: number;
+  mixed_gpu_hosts: number;
+  nvidia_gpus: number;
+  offline_hosts: number;
+  /** Hosts whose latest readings are current, whatever their alerts. */
+  online_hosts: number;
+  pending_hosts: number;
+  sensor_errors: number;
+  silenced_alerts: number;
+  stale_hosts: number;
+  total_gpus: number;
+  /** Enabled hosts. Disabled hosts are counted only in `disabled_hosts`. */
+  total_hosts: number;
+}
+
+export interface FleetGpuEntry {
+  fan_pct?: number | null;
+  host: string;
+  host_status: HostStatus;
+  hotspot_temp_c?: number | null;
+  index: number;
+  last_seen_at?: string | null;
+  memory_temp_c?: number | null;
+  model: string;
+  pci_bus_id?: string | null;
+  power_state: GpuPowerState;
+  power_watts?: number | null;
+  temp_c?: number | null;
+  util_pct?: number | null;
+  uuid?: string | null;
+  vendor: GpuVendor;
+  vram_pct?: number | null;
+  vram_total_bytes?: number | null;
+  vram_used_bytes?: number | null;
+}
+
+/** Result of the MCP tool `get_fleet_summary`. */
+export interface FleetOverview {
+  anomalies: AnomalyItem[];
+  /** Anomalies left out of the concise form. Use `list_alerts` to read them. */
+  anomalies_omitted: number;
+  counts: FleetCounts;
+  /** The full summary, only for `response_format: "detailed"`. */
+  detail?: FleetSummary | null;
+  fleet_status: FleetStatus;
+  hosts: HostBrief[];
+  problems: MonitorProblem[];
+}
+
+export type FleetStatus = "healthy" | "degraded" | "critical" | "unknown";
+
+export interface FleetSummary {
+  /** Every firing alert, critical first. Silenced ones come last and do not affect `fleet_status`. */
+  anomalies: AnomalyItem[];
+  counts: FleetCounts;
+  fleet_status: FleetStatus;
+  generated_at: string;
+  hosts: HostRollup[];
+  last_poll_completed_at?: string | null;
+  problems: MonitorProblem[];
+  schema_version: number;
+}
+
+export interface GpuList {
+  gpus: FleetGpuEntry[];
+}
+
+export interface GpuMetrics {
+  fan_pct?: number | null;
+  hotspot_temp_c?: number | null;
+  index: number;
+  memory_temp_c?: number | null;
+  model: string;
+  pci_bus_id?: string | null;
+  power_state: GpuPowerState;
+  power_watts?: number | null;
+  temp_c?: number | null;
+  util_pct?: number | null;
+  uuid?: string | null;
+  vendor: GpuVendor;
+  vram_pct?: number | null;
+  vram_total_bytes?: number | null;
+  vram_used_bytes?: number | null;
+}
+
+export type GpuPowerState = "active" | "suspended" | "unknown";
+
+export type GpuVendor = "nvidia" | "amd" | "intel" | "unknown";
+
+export interface HistoryPoint {
+  max: number;
+  min: number;
+  ts: string;
+  /** Average over the bucket. */
+  value: number;
+}
+
+export interface HostAlarmOverride {
+  /** The fleet-wide policy with these differences applied. */
+  effective: AlarmPolicy;
+  host: string;
+  overrides: AlarmPolicyOverride;
+}
+
+/** One host in [`FleetOverview`]. */
+export interface HostBrief {
+  cpu_pct?: number | null;
+  cpu_temp_c?: number | null;
+  data_age_sec?: number | null;
+  gpu_count: number;
+  host: string;
+  max_gpu_temp_c?: number | null;
+  mem_pct?: number | null;
+  status: HostStatus;
+}
+
+export interface HostDetail {
+  active_alerts: AlertEvent[];
+  /** Present only for callers who may manage alarms. */
+  effective_policy?: AlarmPolicy | null;
+  rollup: HostRollup;
+  snapshot?: NodeSnapshot | null;
+}
+
+/** Result of the MCP tool `inspect_host`. Sections that were not asked for are absent. */
+export interface HostInspection {
+  alerts?: AlertEvent[] | null;
+  cpu?: CpuMetrics | null;
+  data_age_sec?: number | null;
+  gpus?: GpuMetrics[] | null;
+  host: string;
+  last_error?: string | null;
+  last_seen_at?: string | null;
+  memory?: MemoryMetrics | null;
+  policy?: AlarmPolicy | null;
+  sensor_errors: SensorError[];
+  status: HostStatus;
+  unsupported: UnsupportedReading[];
+}
+
+export interface HostList {
+  hosts: HostRollup[];
+}
+
+export interface HostRollup {
+  amd_gpu_count: number;
+  cpu_model?: string | null;
+  cpu_pct?: number | null;
+  cpu_temp_c?: number | null;
+  cpu_vendor?: CpuVendor | null;
+  /** Seconds since a poll last succeeded. */
+  data_age_sec?: number | null;
+  enabled: boolean;
+  gpu_count: number;
+  host: string;
+  id: number;
+  last_error?: string | null;
+  last_seen_at?: string | null;
+  max_gpu_temp_c?: number | null;
+  max_gpu_util_pct?: number | null;
+  max_vram_pct?: number | null;
+  mem_pct?: number | null;
+  mem_total_bytes?: number | null;
+  mem_used_bytes?: number | null;
+  nvidia_gpu_count: number;
+  scrape_latency_ms?: number | null;
+  sensor_error_count: number;
+  status: HostStatus;
+  /** Present only for callers who may manage nodes. */
+  url?: string | null;
+}
+
+export type HostStatus = "online" | "degraded" | "critical" | "offline" | "stale" | "pending" | "disabled";
+
+export interface LoginRequest {
+  password: string;
+  username: string;
+}
+
+export interface MemoryMetrics {
+  available_bytes: number;
+  total_bytes: number;
+  usage_pct: number;
+  used_bytes: number;
+}
+
+export interface MetricHistoryResponse {
+  avg?: number | null;
+  /** Width of each point. Buckets without samples are left out, so gaps are visible. */
+  bucket_sec: number;
+  gpu_id?: string | null;
+  gpu_index?: number | null;
+  host: string;
+  max?: number | null;
+  metric: string;
+  min?: number | null;
+  p95?: number | null;
+  points: HistoryPoint[];
+  /** Raw samples in the window. `min`, `avg`, `p95` and `max` are computed from these. */
+  samples: number;
+  window: string;
+}
+
+export interface MonitorHealth {
+  alerts_firing: number;
+  db_size_bytes: number;
+  hosts_configured: number;
+  hosts_online: number;
+  last_poll_completed_at?: string | null;
+  /** Notifications waiting to be delivered. */
+  notifications_pending: number;
+  problems: MonitorProblem[];
+  schema_version: number;
+  /** "ok", "degraded" (running with a problem) or "failing" (not monitoring). */
+  status: string;
+  uptime_sec: number;
+  version: string;
+}
+
+/** Something wrong with the monitor itself rather than with a host. */
+export interface MonitorProblem {
+  /** Stable code, e.g. "polling_stopped", "storage_write_failed", "notifications_failing". */
+  code: string;
+  message: string;
+}
+
+/** Settings the caller may see. A section is absent without its `manage_*` permission. */
+export interface MonitorSettingsView {
+  access?: AccessSettings | null;
+  alarms?: AlarmPolicy | null;
+  host_overrides?: HostAlarmOverride[] | null;
+  nodes?: NodeConfigEntry[] | null;
+  telegram?: TelegramSettingsView | null;
+}
+
+export interface NodeConfigEntry {
+  created_at: string;
+  enabled: boolean;
+  id: number;
+  name: string;
+  poll_interval_sec?: number | null;
+  tags: string[];
+  updated_at: string;
+  url: string;
+}
+
+export interface NodeConfigUpsert {
+  enabled?: boolean;
+  name: string;
+  poll_interval_sec?: number | null;
+  tags?: string[];
+  url: string;
+}
+
+export interface NodeHealth {
+  hostname: string;
+  last_collected_at: string | null;
+  ready: boolean;
+  sensor_error_count: number;
+  snapshot_age_sec: number | null;
+  /** "starting", "ok", "degraded" (a GPU source stalled) or "stalled". */
+  status: string;
+  uptime_sec: number;
+  version: string;
+}
+
+export interface NodeSnapshot {
+  /** Node clock when the newest reading was taken. It stops advancing if sampling stops. */
+  collected_at: string;
+  cpu: CpuMetrics;
+  gpus: GpuMetrics[];
+  hostname: string;
+  kernel: string;
+  memory: MemoryMetrics;
+  node_version: string;
+  os_pretty: string;
+  /** How often this node samples its sensors. */
+  sample_interval_sec?: number | null;
+  schema_version: number;
+  /** Reads that should have worked and failed. */
+  sensor_errors: SensorError[];
+  /** Readings this machine cannot supply. */
+  unsupported: UnsupportedReading[];
+  uptime_sec: number;
+}
+
+export interface NodeSummary {
+  collected_at: string;
+  cpu_model: string;
+  cpu_temp_c: number | null;
+  cpu_usage_pct: number | null;
+  cpu_vendor: CpuVendor;
+  gpu_count: number;
+  hostname: string;
+  max_gpu_temp_c: number | null;
+  max_gpu_util_pct: number | null;
+  max_vram_pct: number | null;
+  mem_total_bytes: number;
+  mem_usage_pct: number;
+  mem_used_bytes: number;
+  schema_version: number;
+  sensor_error_count: number;
+}
+
+export interface ProbeNodeRequest {
+  url: string;
+}
+
+export interface ProbeNodeResponse {
+  latency_ms: number;
+  snapshot: NodeSnapshot;
+}
+
+export interface SensorError {
+  /** Stable machine-readable error code (e.g. "nvml_init_failed", "hwmon_read_error"). */
+  code: string;
+  /** Subsystem where the error occurred (e.g. "hwmon", "amd_drm", "nvml", "procfs"). */
+  component: string;
+  /** Specific device or sensor path, if applicable. */
+  device?: string | null;
+  /** Human-readable diagnostic message. */
+  message: string;
+}
+
+export interface SensorMatch {
+  device: string;
+  host: string;
+  host_status: HostStatus;
+  last_seen_at?: string | null;
+  sensor_type: string;
+  temp_c?: number | null;
+  util_pct?: number | null;
+  vendor?: string | null;
+  vram_pct?: number | null;
+}
+
+export interface SensorSearchResult {
+  /** Hosts left out because they are not reporting current readings. */
+  hosts_not_reporting: string[];
+  matches: SensorMatch[];
+}
+
+export interface SilenceList {
+  silences: SilenceRecord[];
+}
+
+export interface SilenceRecord {
+  created_by: string;
+  ends_at: string;
+  host?: string | null;
+  id: number;
+  kind?: AlertConditionKind | null;
+  reason: string;
+  starts_at: string;
+}
+
+/** Write payload for updating Telegram settings from Web UI or CLI setup. */
+export interface TelegramSettingsUpdate {
+  /** Provide a new BotFather token to set/rotate it; omit or pass empty to preserve existing. */
+  bot_token?: string | null;
+  chat_id: string;
+  /** Explicitly wipe stored bot token. */
+  clear_bot_token?: boolean;
+  dashboard_url?: string;
+  enabled: boolean;
+  send_resolved: boolean;
+}
+
+/** Redacted view of Telegram settings. Never contains the raw bot token. */
+export interface TelegramSettingsView {
+  chat_id: string;
+  dashboard_url: string;
+  enabled: boolean;
+  send_resolved: boolean;
+  token_configured: boolean;
+  token_hint?: string | null;
+}
+
+export interface TempSensorReading {
+  chip: string;
+  crit_c?: number | null;
+  high_c?: number | null;
+  label: string;
+  temp_c: number;
+}
+
+export interface ThresholdOverride {
+  crit?: number | null;
+  enabled?: boolean | null;
+  for_sec?: number | null;
+  warn?: number | null;
+}
+
+export interface ThresholdPair {
+  crit: number;
+  enabled: boolean;
+  /** How long a level must hold before it fires. Warning and critical are timed separately. */
+  for_sec: number;
+  warn: number;
+}
+
+/** A reading this hardware or driver cannot supply. This is a capability, not a fault. */
+export interface UnsupportedReading {
+  device?: string | null;
+  /** Name of the missing reading (e.g. "cpu.temp_c", "gpu"). */
+  reading: string;
+  reason: string;
+}
+
+export interface UpdateUserRequest {
+  password?: string | null;
+  permissions?: UserPermissions | null;
+  role?: UserRole | null;
+}
+
+export interface UserList {
+  users: UserView[];
+}
+
+export interface UserPermissions {
+  manage_alarms: boolean;
+  manage_nodes: boolean;
+  manage_silences: boolean;
+  manage_telegram: boolean;
+  manage_users: boolean;
+  view_dashboard: boolean;
+}
+
+export type UserRole = "admin" | "viewer";
+
+/** Safe public view of a user account. Never includes password hashes. */
+export interface UserView {
+  created_at: string;
+  id: number;
+  permissions: UserPermissions;
+  role: UserRole;
+  updated_at: string;
+  username: string;
+}
