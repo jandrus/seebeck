@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram alerter & MCP server (prebuilt)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/seebeck-dev/seebeck"
-license=('MIT')
+license=('AGPL-3.0-only')
 depends=('glibc')
 provides=('seebeck-monitor')
 conflicts=('seebeck-monitor')
@@ -24,4 +24,5 @@ package() {
   install -Dm644 seebeck.conf "${pkgdir}/usr/lib/tmpfiles.d/seebeck.conf"
   install -Dm644 SKILL.md "${pkgdir}/usr/share/seebeck/SKILL.md"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }

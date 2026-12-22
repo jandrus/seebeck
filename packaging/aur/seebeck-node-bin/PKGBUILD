@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon (prebuilt)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/seebeck-dev/seebeck"
-license=('MIT')
+license=('AGPL-3.0-only')
 depends=('glibc')
 optdepends=(
   'nvidia-utils: NVIDIA GPU telemetry via runtime-loaded libnvidia-ml.so.1'
@@ -26,4 +26,5 @@ package() {
   install -Dm644 seebeck-node.service "${pkgdir}/usr/lib/systemd/system/seebeck-node.service"
   install -Dm644 seebeck-node.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-node.conf"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }

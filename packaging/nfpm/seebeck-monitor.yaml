@@ -9,7 +9,7 @@ description: |
   Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
   Telegram alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
 homepage: "https://github.com/seebeck-dev/seebeck"
-license: MIT
+license: AGPL-3.0-only
 
 depends:
   - libc6 (>= 2.31)
@@ -45,6 +45,10 @@ contents:
 
   - src: LICENSE
     dst: /usr/share/doc/seebeck-monitor/copyright
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/seebeck-monitor/NOTICE
     file_info:
       mode: 0644
 

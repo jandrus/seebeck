@@ -9,7 +9,7 @@ description: |
   Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
   Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
 homepage: "https://github.com/seebeck-dev/seebeck"
-license: MIT
+license: AGPL-3.0-only
 
 depends:
   - libc6 (>= 2.31)
@@ -39,6 +39,10 @@ contents:
 
   - src: LICENSE
     dst: /usr/share/doc/seebeck-node/copyright
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/seebeck-node/NOTICE
     file_info:
       mode: 0644
 

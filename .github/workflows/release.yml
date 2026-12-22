@@ -59,7 +59,7 @@ jobs:
             -C "${GITHUB_WORKSPACE}/packaging/config" node.toml \
             -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-node.service \
             -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-node.conf \
-            -C "${GITHUB_WORKSPACE}" LICENSE
+            -C "${GITHUB_WORKSPACE}" LICENSE NOTICE
 
           tar -czf "dist/seebeck-monitor-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
             -C "${BIN_DIR}" seebeck \
@@ -68,7 +68,7 @@ jobs:
             -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-monitor.conf \
             -C "${GITHUB_WORKSPACE}/packaging/tmpfiles" seebeck.conf \
             -C "${GITHUB_WORKSPACE}/skills/seebeck" SKILL.md \
-            -C "${GITHUB_WORKSPACE}" LICENSE
+            -C "${GITHUB_WORKSPACE}" LICENSE NOTICE
 
           VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck-node" \
             nfpm package -f packaging/nfpm/seebeck-node.yaml -p deb -t dist/

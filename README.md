@@ -92,3 +92,9 @@ The CLI and the MCP server ask the running monitor over a local socket. They do 
   { "mcpServers": { "seebeck": { "command": "seebeck", "args": ["mcp"] } } }
   ```
 - **HTTP `GET` Discovery:** `GET /api/v1/summary`, `GET /llms.txt`, `GET /openapi.json`.
+
+## License
+
+Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library.
+
+You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license.
