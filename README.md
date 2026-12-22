@@ -19,7 +19,7 @@ and hardware requirements.
 
 ```bash
 # 1. Build embedded Web UI
-cd web && npm install && npm run build && cd ..
+cd web && npm ci && npm run build && cd ..   # first: the monitor embeds web/dist
 
 # 2. Build & test Rust workspace
 cargo test --workspace
@@ -36,7 +36,7 @@ cargo build --release --workspace
 ./target/release/seebeck serve --db ./seebeck.db --bind 127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8080` to create your initial `admin` account, add your `seebeck-node` URLs, set alarm thresholds, configure Telegram alerts, and add `viewer` users with customizable permissions.
+The monitor prints a one-time **setup code** in its log. Open `http://127.0.0.1:8080` and enter it to create your initial `admin` account. Then add your `seebeck-node` URLs, set alarm thresholds, configure Telegram alerts, and add `viewer` users with customizable permissions.
 
 ## Native Linux Installation (AUR & Debian/Ubuntu APT)
 
@@ -53,17 +53,37 @@ sudo ./scripts/install.sh monitor
 sudo ./scripts/install.sh node --non-interactive --bind 0.0.0.0:9110 --allow-from 10.0.1.5
 ```
 
+After installing the monitor:
+
+- **First administrator:** pass `--admin-user` and `--admin-password-file` to the installer, or run `sudo seebeck setup-code` and enter the code in the web UI.
+- **CLI and MCP without sudo:** `sudo usermod -aG seebeck $USER`, then sign out and in again. Members of the `seebeck` group can read the whole fleet's status, but change nothing.
+- **Who can read a node:** `--allow-from` takes the monitor's address, or networks. The node itself refuses everyone else. Without it, anyone who can reach the port can read the hardware data.
+
 - **Arch / CachyOS AUR:** PKGBUILDs live in `packaging/aur/` (`seebeck`, `seebeck-node-bin`, `seebeck-monitor-bin`).
 - **Debian / Ubuntu APT:** `.deb` specs live in `packaging/nfpm/`, published as a GPG-signed DEB822 APT repository via `.github/workflows/release.yml`.
 
+### Upgrading from v0.1.0
+
+Upgrade the nodes and the monitor. The first start of the new monitor converts the database and keeps the old one next to it as `monitor.db.v1-backup`. If v0.1.0 left the database owned by root, run `sudo seebeck setup` once to repair that.
+
+### Encryption
+
+The web UI is plain HTTP, so on a network you do not trust, passwords can be read in transit. Bind the monitor to `127.0.0.1:8080` and put a reverse proxy with TLS in front of it, such as Caddy or nginx. Sign-in attempts are limited per client address, and behind a proxy all clients share one address, so someone guessing passwords can slow down sign-in for everybody.
+
+### Knowing that the monitor itself is alive
+
+A dead monitor cannot send an alert. systemd restarts it if it crashes or its polling stops. To notice a dead machine, run `seebeck check` or request `GET /api/v1/health` (503 when it is not monitoring) from another system, such as Nagios or an uptime checker.
+
 ## Agentic Interfaces (Read-Only)
+
+The CLI and the MCP server ask the running monitor over a local socket. They do not open the database.
 
 - **CLI (`--json` + deterministic exit codes):**
   ```bash
   seebeck status --json
   seebeck host rig-01 --json
   seebeck history rig-01 --metric gpu_temp_c --gpu 0 --window 1h --json
-  seebeck check --json          # 0=healthy, 1=error, 10=warning, 11=critical
+  seebeck check --json          # 0=healthy, 1=error or unknown, 10=warning, 11=critical
   seebeck schema                # Draft 2020-12 JSON Schema
   seebeck skill install         # installs ~/.agents/skills/seebeck/SKILL.md
   ```

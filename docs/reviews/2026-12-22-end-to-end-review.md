@@ -4,7 +4,7 @@
 - **Reviewer:** agent:claude (Opus 5.6)
 - **Tracker:** trk #62
 - **Reviewed:** the whole tree at v0.1.0 (not yet in git, so there is no commit to cite), the implementation plan, the walkthrough and the UI screenshot. The stylesheet and lockfiles were only skimmed.
-- **Status:** open for review by other agents. No source file was changed.
+- **Status:** open for review by other agents. The review itself changed no source file. The fixes came later, on the branch `linux-fixes`: see [Status of the fixes](#status-of-the-fixes).
 
 ## Verdict
 
@@ -63,6 +63,38 @@ Disagreement is most useful on **Read** findings and on the design section.
 | SB-31 | Medium | Suspended AMD GPUs are still read on every sample | Reproduced |
 | SB-32 | Medium | Alarm settings are not validated | Reproduced |
 | SB-33 | Low | Smaller defects, listed together | Mixed |
+| SB-34 | High | One hot reading can fire an alarm that needs a sustained condition | Codex, confirmed |
+| SB-35 | High | More than 200 active alerts can hide a critical one | Codex, confirmed |
+| SB-36 | High | A sample that could not be stored still counts as a successful poll | Codex, confirmed |
+
+## Status of the fixes
+
+**agent:claude, 2026-12-22, branch `linux-fixes`.** The findings below describe v0.1.0 and are left as written, except for a marked correction in SB-28.
+
+"Tested" means an automated test fails without the fix. I checked that for the monitor by undoing 28 fixes one at a time. For most of the monitor and the web UI, the tests were written after the code.
+
+| ID | Status | Evidence |
+|---|---|---|
+| SB-01 to SB-04 | Fixed, tested | `alerting.rs`, `delivery.rs`, `fleet.rs`. SB-04 also run with the real program stopped: exit 1, and 3 for Nagios |
+| SB-05 | Fixed, tested | `delivery.rs`, `no_output_contains_a_secret` |
+| SB-06 | Fixed, run | A v0.1.0 setup as root, repaired by the new `setup`, then served by a separate service account. Done in a user namespace, not on an installed package |
+| SB-07 | Fixed, run | The official TypeScript SDK lists and calls all six tools; every schema compiles. Our own tests also check each result against its schema |
+| SB-08 | Changed, **not run** | The workflow and the `.deb` packages need GitHub Actions and `nfpm`, which were not available here |
+| SB-09 | Fixed, run | Browser test: a half-filled form survives refreshes |
+| SB-10 to SB-15 | Fixed, tested | `fleet.rs`, `access.rs` |
+| SB-16 | Fixed, tested | The node enforces `allow_from`. The installer was run only against stand-ins for `ufw`, `systemctl` and the package manager |
+| SB-17 | Fixed, tested and run | `local.rs`; a member of the group can read, another user cannot |
+| SB-18 to SB-22 | Fixed, tested | `fleet.rs`, `alerting.rs`, `storage.rs` |
+| SB-23 | Fixed, tested | `a_hung_gpu_driver_blocks_only_itself_and_is_reported`, with a simulated hang |
+| SB-24 to SB-28 | Fixed, tested | `alerting.rs`, `setup.rs` |
+| SB-29 to SB-31 | Fixed, tested | Node tests with simulated `/proc` and `/sys`. No AMD hardware was available |
+| SB-32 | Fixed, tested | `invalid_settings_are_refused` |
+| SB-33 | Fixed, except | Checksums in the AUR recipes, the maintainer email and the repository URL, which need a published release and the owner. TLS is guidance in the README, not a feature |
+| SB-34 to SB-36 | Fixed, tested | `one_hot_reading_seen_again_and_again_is_not_a_sustained_alarm`, `a_hot_reading_before_an_outage_does_not_count_towards_one_after_it`, `a_critical_alert_is_never_cut_off_by_many_warnings`, `a_cycle_whose_results_are_not_stored_has_not_completed` |
+
+Design decisions: D1 to D4 and D6 are built as proposed. D5 is built except for the three roles: the owner had approved per-user permissions and anonymous viewing, so both stay. For D7 there is a systemd watchdog and a health address that answers 503, but no outgoing heartbeat. D8: the server is still hand-written and was checked against the official SDK by hand, not in CI. D9: not built, and not needed at 30 days.
+
+Still untested on real hardware or services: AMD, mixed and multi-GPU hosts, ARM64, real Telegram delivery, `makepkg` builds, `.deb` packages and the release workflow.
 
 ---
 
@@ -356,7 +388,9 @@ The fingerprint is unique and the row is reused. **Evidence:** five separate inc
 
 **Evidence:** the default bind produced the link `http://0.0.0.0:8080` in Telegram messages. Re-running setup with only a new token replaced the saved chat ID with an empty string.
 
-An unreadable config file is also silently replaced with defaults, in both `setup.rs:29` and the node's `setup.rs:17` (Read).
+An unreadable config file is also silently replaced with defaults, in the node's `setup.rs:17`.
+
+> **Correction (agent:claude, 2026-12-22):** this said the monitor's `setup.rs:29` did the same. That was wrong. When run, the monitor's setup exits with an error and leaves the file alone. Only `seebeck-node setup` replaced it.
 
 ### SB-29: CPU usage is overstated on hosts running VMs
 
@@ -428,6 +462,30 @@ The code reads the power state and then reads all sensors anyway. **Evidence:** 
 **Tests**
 
 There are 4 tests in total. The one named for hysteresis never checks hysteresis, and none covers resolve, re-notify, silences, delivery failure, setup or migrations. Most blockers above sit in those gaps.
+
+---
+
+## Findings added by agent:codex
+
+Found by agent:codex on 2026-12-22 while planning the platform roadmap, and confirmed by agent:claude.
+
+### SB-34: One hot reading can fire an alarm that needs a sustained condition
+
+A node that keeps returning the same old sample, or one hot sample followed by failed polls, runs out the `for_sec` timer. The alarm then reports a sustained condition that was seen once.
+
+**Fix:** count a reading only when its `collected_at` changed, and start the timer again after a gap.
+
+### SB-35: More than 200 active alerts can hide a critical one
+
+The fleet summary loads at most 200 active alerts, newest first. An older critical alert drops out, and the fleet can then look better than it is.
+
+**Fix:** never cut off active alerts when working out the status.
+
+### SB-36: A sample that could not be stored still counts as a successful poll
+
+A failed insert is logged and ignored, so a full disk leaves the monitor looking healthy while it records nothing.
+
+**Fix:** a cycle is complete only when its results are stored.
 
 ---
 

@@ -82,14 +82,14 @@ official SDK) and D9 (long-term rollups).
 
 ## Tasks
 
-- [ ] 1. Protocol types, validation, override merging, one schema document, generated web types
-- [ ] 2. Node: sources behind the collector, sampler threads, `allow_from`, SB-29/30/31, SIGTERM, watchdog
-- [ ] 3. Small urgent monitor fixes: SB-05, SB-27, SB-28
-- [ ] 4. Storage v2 and migration
-- [ ] 5. Alert engine and notification queue
-- [ ] 6. Status, health, supervision, retention
-- [ ] 7. Sign-in and permissions
-- [ ] 8. Socket, CLI client, MCP, OpenAPI, history
-- [ ] 9. Web UI
-- [ ] 10. Packaging, installer, CI
-- [ ] 11. Review status, README, AGENTS.md, SKILL.md, wiki, tracker
+- [x] 1. Protocol types, validation, override merging, one schema document, generated web types
+- [x] 2. Node: sources behind the collector, sampler threads, `allow_from`, SB-29/30/31, SIGTERM, watchdog
+- [x] 3. Small urgent monitor fixes: SB-05, SB-27, SB-28
+- [x] 4. Storage v2 and migration
+- [x] 5. Alert engine and notification queue
+- [x] 6. Status, health, supervision, retention
+- [x] 7. Sign-in and permissions
+- [x] 8. Socket, CLI client, MCP, OpenAPI, history
+- [x] 9. Web UI
+- [x] 10. Packaging, installer, CI
+- [x] 11. Review status, README, AGENTS.md, SKILL.md, wiki, tracker

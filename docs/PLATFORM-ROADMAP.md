@@ -2,6 +2,10 @@
 
 **Owner decision · 2026-12-22 · [Review for trk #62](reviews/2026-12-22-end-to-end-review.md)**
 
+**Windows, 2026-12-22:** the owner wants Windows to stay on this roadmap, because
+most people use it. Work waits until a Windows machine is available for the first
+trial below, since support cannot be claimed without one.
+
 Keep both `seebeck-node` and the central `seebeck` monitor in Rust. Prepare the
 collector for multiple operating systems during the Linux work. Stabilize Linux
 before implementing Windows. The first Windows milestone is a node that can
@@ -12,9 +16,9 @@ anyone signs in.
 
 | Operating system and architecture | Node | Central monitor | Current evidence |
 |---|---|---|---|
-| Linux x86-64 | Primary | Primary | Local builds and tests exist. Packaging, alert reliability and multi-host testing remain open. |
+| Linux x86-64 | Primary | Primary | The review's alerting and installation faults are fixed on the `linux-fixes` branch and tested on one NVIDIA machine. Package builds, AMD, multi-GPU and multi-host testing remain open. |
 | Linux ARM64 | Primary | Primary | Release target configured. Package installation and hardware readings still need verification. |
-| Windows x86-64 | Next, after Linux stabilizes | Secondary, after the Windows node trial | Planned. No Windows build or hardware validation yet. |
+| Windows x86-64 | Next, after Linux stabilizes | Secondary, after the Windows node trial | Planned. No Windows build or hardware validation yet. There is no Windows machine to test on. |
 | Windows ARM64 | Future consideration | Future consideration | No commitment. |
 | macOS | Future consideration | Future consideration | No commitment. |
 
