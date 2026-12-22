@@ -38,6 +38,21 @@ async fn the_fleet_is_unknown_without_hosts_or_before_the_first_poll() {
 
 // SB-04
 #[tokio::test]
+async fn a_fleet_that_never_answered_is_not_healthy() {
+    let b = Bench::new();
+    b.add("rig-01");
+    b.fail("rig-01");
+    b.cycle().await;
+    assert_eq!(host(&b, "rig-01"), HostStatus::Pending);
+    assert_eq!(status(&b), FleetStatus::Unknown);
+    // One host that answers is enough to say something about the fleet.
+    b.add("rig-02");
+    b.run("rig-02", 10, |_| {}).await;
+    assert_eq!(status(&b), FleetStatus::Healthy);
+}
+
+// SB-04
+#[tokio::test]
 async fn stopped_polling_makes_the_fleet_unknown_and_health_fail() {
     let b = healthy().await;
     assert_eq!(status(&b), FleetStatus::Healthy);

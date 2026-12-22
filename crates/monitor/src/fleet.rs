@@ -121,8 +121,10 @@ impl MonitorCore {
             .filter(|a| !a.silenced)
             .map(|a| a.severity)
             .max();
+        // Without a single reading there is nothing to call healthy.
+        let nothing_known = !polling || counts.pending_hosts == counts.total_hosts;
         let fleet_status = match worst {
-            _ if !polling || counts.total_hosts == 0 => FleetStatus::Unknown,
+            _ if nothing_known => FleetStatus::Unknown,
             Some(AlertSeverity::Critical) => FleetStatus::Critical,
             Some(AlertSeverity::Warning) => FleetStatus::Degraded,
             None if !problems.is_empty() => FleetStatus::Degraded,
