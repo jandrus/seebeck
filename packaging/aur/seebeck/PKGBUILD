@@ -51,6 +51,7 @@ package_seebeck-node() {
   install -Dm644 packaging/sysusers/seebeck-node.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-node.conf"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 THIRD-PARTY-NOTICES "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES"
 }
 
 package_seebeck-monitor() {
@@ -68,4 +69,5 @@ package_seebeck-monitor() {
   install -Dm644 skills/seebeck/SKILL.md "${pkgdir}/usr/share/seebeck/SKILL.md"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 THIRD-PARTY-NOTICES "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES"
 }

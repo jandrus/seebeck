@@ -38,6 +38,9 @@ cargo fmt --check
 # Web UI build (needed before cargo, which embeds web/dist)
 cd web && npm run typecheck && npm test && npm run build
 
+# After adding, removing or updating a dependency
+./scripts/third-party-notices.py
+
 # Schema & agent inspection
 cargo run -p seebeck -- schema
 cargo run -p seebeck-node -- doctor --json

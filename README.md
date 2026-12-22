@@ -95,6 +95,6 @@ The CLI and the MCP server ask the running monitor over a local socket. They do 
 
 ## License
 
-Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library.
+Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library. [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) lists the components built into it, with their licenses.
 
 You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license.

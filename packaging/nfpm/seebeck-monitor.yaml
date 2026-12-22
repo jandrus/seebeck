@@ -51,6 +51,10 @@ contents:
     dst: /usr/share/doc/seebeck-monitor/NOTICE
     file_info:
       mode: 0644
+  - src: THIRD-PARTY-NOTICES
+    dst: /usr/share/doc/seebeck-monitor/THIRD-PARTY-NOTICES
+    file_info:
+      mode: 0644
 
 scripts:
   postinstall: packaging/nfpm/postinstall-monitor.sh
