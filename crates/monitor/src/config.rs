@@ -30,7 +30,9 @@ pub enum MonitorConfigError {
 /// Bootstrap daemon configuration for `seebeck`.
 /// Dynamic operational settings (Telegram credentials, alarm thresholds, node list,
 /// and user accounts/permissions) live in SQLite so the Web UI and CLI edit them atomically.
+/// Unknown keys are errors, so a misspelled setting cannot be ignored without notice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MonitorConfig {
     #[serde(default = "default_bind")]
     pub bind: String,
@@ -42,6 +44,12 @@ pub struct MonitorConfig {
     pub poll_timeout_ms: u64,
     #[serde(default = "default_raw_retention_days")]
     pub raw_retention_days: u32,
+    /// How long resolved alerts are kept.
+    #[serde(default = "default_alert_retention_days")]
+    pub alert_retention_days: u32,
+    /// Local read-only socket for the CLI and `seebeck mcp`. Normally chosen automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_path: Option<PathBuf>,
     #[serde(default)]
     pub enable_streamable_mcp: bool,
 }
@@ -66,6 +74,10 @@ fn default_raw_retention_days() -> u32 {
     30
 }
 
+fn default_alert_retention_days() -> u32 {
+    365
+}
+
 impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
@@ -74,6 +86,8 @@ impl Default for MonitorConfig {
             poll_interval_sec: default_poll_interval_sec(),
             poll_timeout_ms: default_poll_timeout_ms(),
             raw_retention_days: default_raw_retention_days(),
+            alert_retention_days: default_alert_retention_days(),
+            socket_path: None,
             enable_streamable_mcp: false,
         }
     }
@@ -97,8 +111,19 @@ impl MonitorConfig {
     }
 
     pub fn validate(&self) -> Result<(), MonitorConfigError> {
-        if self.bind.trim().is_empty() {
-            return Err(MonitorConfigError::Invalid("bind cannot be empty".into()));
+        let has_port = |(host, port): (&str, &str)| !host.is_empty() && port.parse::<u16>().is_ok();
+        if !self.bind.rsplit_once(':').is_some_and(has_port) {
+            return Err(MonitorConfigError::Invalid(format!(
+                "bind must be host:port, for example 0.0.0.0:8080 (got '{}')",
+                self.bind
+            )));
+        }
+        for days in [self.raw_retention_days, self.alert_retention_days] {
+            if !(1..=3650).contains(&days) {
+                return Err(MonitorConfigError::Invalid(
+                    "retention must be between 1 and 3650 days".into(),
+                ));
+            }
         }
         if self.poll_interval_sec == 0 || self.poll_interval_sec > 3600 {
             return Err(MonitorConfigError::Invalid(

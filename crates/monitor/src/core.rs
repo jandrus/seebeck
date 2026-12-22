@@ -1,25 +1,33 @@
 use chrono::{DateTime, Duration, Utc};
 use seebeck_protocol::{
-    AccessSettings, AlarmPolicy, AlertEvent, AlertSeverity, AlertState, AnomalyItem,
-    BootstrapAdminRequest, CompareHostEntry, CreateSilenceRequest, CreateUserRequest, FleetCounts,
-    FleetGpuEntry, FleetStatus, FleetSummary, GpuVendor, HostDetail, HostRollup, HostStatus,
-    MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeConfigEntry, NodeConfigUpsert,
-    NodeSnapshot, SCHEMA_VERSION, SensorMatch, SilenceRecord, TelegramSettingsUpdate,
-    TelegramSettingsView, UpdateUserRequest, UserRole, UserView,
+    AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertEvent, AlertState,
+    BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
+    HostAlarmOverride, MonitorProblem, NodeConfigEntry, NodeConfigUpsert, NodeSnapshot,
+    SilenceRecord, TelegramSettingsUpdate, TelegramSettingsView, UpdateUserRequest,
+    UserPermissions, UserRole, UserView,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Instant;
-use tracing::warn;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration as StdDuration, Instant};
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinSet;
+use tracing::{info, warn};
 
-use crate::alerts::{AlertEngine, AlertTransition};
+use crate::alerts::{AlertEngine, AlertTransition, Cycle};
+use crate::auth::{Actor, hash_password, verify_password};
 use crate::poller::NodeFetcher;
-use crate::storage::{Storage, StorageError, StoredNodeRuntime};
-use crate::telegram::AlertNotifier;
+use crate::rules::PollOutcome;
+use crate::storage::nodes::NodeRuntime;
+use crate::storage::users::{NewUser, UserChange};
+use crate::storage::{Retention, Storage, StorageError};
+use crate::telegram::{self, Notifier};
 
 /// Seam for deterministic time in unit tests.
 pub trait Clock: Send + Sync {
+    /// Wall clock. It can jump when the system clock is corrected.
     fn now(&self) -> DateTime<Utc>;
+    /// Monotonic clock, for schedules and time limits.
+    fn instant(&self) -> Instant;
 }
 
 pub struct SystemClock;
@@ -28,36 +36,84 @@ impl Clock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
     }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CoreOptions {
+    pub poll_interval_sec: u64,
+    pub retention: Retention,
+}
+
+/// How long an undelivered notification is worth sending.
+const NOTIFICATION_MAX_AGE: Duration = Duration::hours(48);
+const DELIVERY_BACKOFF_START: StdDuration = StdDuration::from_secs(15);
+const DELIVERY_BACKOFF_MAX: StdDuration = StdDuration::from_secs(300);
+
+#[derive(Default)]
+struct PollState {
+    /// When a cycle last ended, successful or not.
+    returned: Option<Instant>,
+    /// When a cycle last recorded everything it polled.
+    completed: Option<(Instant, DateTime<Utc>)>,
+    error: Option<String>,
+    last_polled: HashMap<i64, Instant>,
+}
+
+#[derive(Default)]
+struct DeliveryState {
+    failures: u32,
+    not_before: Option<Instant>,
 }
 
 /// Single deep domain module owning polling, storage, alarm evaluation,
 /// Telegram delivery, user RBAC, and agent/web projections.
+/// Read-only fleet queries are in `fleet.rs`.
 pub struct MonitorCore {
     pub storage: Arc<Storage>,
-    pub fetcher: Arc<dyn NodeFetcher>,
-    pub notifier: Arc<dyn AlertNotifier>,
+    fetcher: Arc<dyn NodeFetcher>,
+    notifier: Arc<dyn Notifier>,
     pub clock: Arc<dyn Clock>,
+    pub(crate) options: CoreOptions,
+    pub(crate) started: Instant,
     alert_engine: AlertEngine,
-    started_at: Instant,
-    raw_retention_days: u32,
+    poll: Mutex<PollState>,
+    delivery: Mutex<DeliveryState>,
+    /// Supplies any field of the stored policy that cannot be read.
+    last_valid_policy: Mutex<AlarmPolicy>,
+    /// Password hashing uses a lot of memory and CPU, so only a few run at once.
+    hashing: Semaphore,
+    /// Wakes the poll loop early, after a change that should show soon.
+    pub poll_soon: Notify,
+    /// Wakes the delivery loop when a notification was queued.
+    pub deliver_soon: Notify,
 }
 
 impl MonitorCore {
     pub fn new(
         storage: Arc<Storage>,
         fetcher: Arc<dyn NodeFetcher>,
-        notifier: Arc<dyn AlertNotifier>,
+        notifier: Arc<dyn Notifier>,
         clock: Arc<dyn Clock>,
-        raw_retention_days: u32,
+        options: CoreOptions,
     ) -> Self {
         Self {
             storage,
             fetcher,
             notifier,
+            started: clock.instant(),
             clock,
+            options,
             alert_engine: AlertEngine::default(),
-            started_at: Instant::now(),
-            raw_retention_days,
+            poll: Mutex::default(),
+            delivery: Mutex::default(),
+            last_valid_policy: Mutex::new(AlarmPolicy::default()),
+            hashing: Semaphore::new(2),
+            poll_soon: Notify::new(),
+            deliver_soon: Notify::new(),
         }
     }
 
@@ -65,69 +121,284 @@ impl MonitorCore {
         self.clock.now()
     }
 
+    fn poll_state(&self) -> MutexGuard<'_, PollState> {
+        self.poll.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn delivery_state(&self) -> MutexGuard<'_, DeliveryState> {
+        self.delivery.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     // ---------- Polling & Alert Cycle ----------
 
+    /// Polls every node that is due, evaluates alarms and queues notifications.
+    ///
+    /// The cycle counts as completed only if everything it read was also stored.
     pub async fn run_poll_cycle(&self) -> Result<Vec<AlertTransition>, StorageError> {
-        let nodes = self.storage.list_nodes_runtime()?;
-        let now = self.now();
-
-        let mut handles = Vec::new();
-        for node in nodes {
-            if !node.config.enabled {
-                continue;
+        let result = self.poll_and_evaluate().await;
+        let mut poll = self.poll_state();
+        let instant = self.clock.instant();
+        poll.returned = Some(instant);
+        match &result {
+            Ok(_) => {
+                poll.completed = Some((instant, self.now()));
+                poll.error = None;
             }
+            Err(e) => poll.error = Some(e.to_string()),
+        }
+        result
+    }
+
+    async fn poll_and_evaluate(&self) -> Result<Vec<AlertTransition>, StorageError> {
+        let nodes = self.storage.list_nodes()?;
+        let due = self.take_due(&nodes);
+
+        let mut fetches = JoinSet::new();
+        for node in nodes.iter().filter(|n| due.contains(&n.config.id)) {
             let fetcher = Arc::clone(&self.fetcher);
-            let url = node.config.url.clone();
-            let id = node.config.id;
-            let name = node.config.name.clone();
-            handles.push(tokio::spawn(async move {
-                (id, name, fetcher.fetch(&url).await)
-            }));
+            let (id, url) = (node.config.id, node.config.url.clone());
+            fetches.spawn(async move { (id, fetcher.fetch(&url).await) });
+        }
+        let mut fetched = HashMap::new();
+        while let Some(done) = fetches.join_next().await {
+            if let Ok((id, result)) = done {
+                fetched.insert(id, result);
+            }
         }
 
-        for h in handles {
-            if let Ok((id, name, outcome)) = h.await {
-                match outcome {
-                    Ok(res) => {
-                        if let Err(e) = self.storage.record_poll_success(
-                            id,
-                            &name,
-                            &res.snapshot,
-                            res.latency_ms,
-                            now,
-                        ) {
-                            warn!(host = %name, "failed recording poll success: {e}");
-                        }
-                    }
-                    Err(err_msg) => {
-                        if let Err(e) = self.storage.record_poll_failure(id, &err_msg, now) {
-                            warn!(host = %name, "failed recording poll failure: {e}");
-                        }
-                    }
+        let now = self.now();
+        let mut outcomes = HashMap::new();
+        let mut write_error = None;
+        for id in due {
+            let result = fetched
+                .remove(&id)
+                .unwrap_or_else(|| Err("the poll ended unexpectedly".into()));
+            let recorded = match &result {
+                Ok(r) => self
+                    .storage
+                    .record_poll_success(id, &r.snapshot, r.latency_ms, now)
+                    .map(|new| match new {
+                        true => PollOutcome::NewSample,
+                        false => PollOutcome::SameSample,
+                    }),
+                Err(e) => self
+                    .storage
+                    .record_poll_failure(id, e, now)
+                    .map(|()| PollOutcome::Failed),
+            };
+            match recorded {
+                Ok(outcome) => {
+                    outcomes.insert(id, outcome);
+                }
+                Err(e) => {
+                    warn!(node_id = id, "could not store a poll result: {e}");
+                    write_error = Some(e);
                 }
             }
         }
 
-        let updated_nodes = self.storage.list_nodes_runtime()?;
-        let transitions = self
-            .alert_engine
-            .evaluate_fleet(&self.storage, &updated_nodes, now)?;
+        let nodes = self.storage.list_nodes()?;
+        let (policies, problems) = self.effective_policies(&nodes)?;
+        for p in problems {
+            warn!("{}", p.message);
+        }
+        let telegram = self.storage.get_telegram_runtime()?;
+        let result = self.alert_engine.evaluate(
+            &self.storage,
+            &Cycle {
+                nodes: &nodes,
+                policies: &policies,
+                outcomes: &outcomes,
+                poll_interval_sec: self.options.poll_interval_sec,
+                notify: telegram.is_ready(),
+                notify_resolved: telegram.send_resolved,
+                now,
+            },
+        )?;
+        for t in &result.transitions {
+            log_transition(t);
+        }
+        if result.queued > 0 {
+            self.deliver_soon.notify_one();
+        }
+        match write_error {
+            Some(e) => Err(e),
+            None => Ok(result.transitions),
+        }
+    }
 
-        if !transitions.is_empty() {
-            let tg_cfg = self.storage.get_telegram_runtime()?;
-            for tr in &transitions {
-                if let Err(e) = self.notifier.send_transition(&tg_cfg, tr).await {
-                    warn!("Telegram notification delivery error: {e}");
-                }
+    /// Picks the enabled nodes whose interval has passed and marks them as polled.
+    fn take_due(&self, nodes: &[NodeRuntime]) -> Vec<i64> {
+        let now = self.clock.instant();
+        let mut poll = self.poll_state();
+        poll.last_polled
+            .retain(|id, _| nodes.iter().any(|n| n.config.id == *id && n.config.enabled));
+        let mut due = Vec::new();
+        for node in nodes.iter().filter(|n| n.config.enabled) {
+            let interval = self.interval_of(node);
+            let last = poll.last_polled.get(&node.config.id);
+            if last.is_none_or(|t| now.saturating_duration_since(*t) >= interval) {
+                poll.last_polled.insert(node.config.id, now);
+                due.push(node.config.id);
             }
         }
+        due
+    }
 
-        Ok(transitions)
+    fn interval_of(&self, node: &NodeRuntime) -> StdDuration {
+        StdDuration::from_secs(node.poll_interval_sec(self.options.poll_interval_sec))
+    }
+
+    /// How long to wait before the next cycle. At most the default interval, so alarms
+    /// are evaluated regularly even if every node has a longer one.
+    pub fn next_poll_in(&self) -> StdDuration {
+        let default = StdDuration::from_secs(self.options.poll_interval_sec);
+        let Ok(nodes) = self.storage.list_nodes() else {
+            return default;
+        };
+        let now = self.clock.instant();
+        let poll = self.poll_state();
+        let since_cycle = poll
+            .returned
+            .map_or(default, |t| now.saturating_duration_since(t));
+        nodes
+            .iter()
+            .filter(|n| n.config.enabled)
+            .map(|n| match poll.last_polled.get(&n.config.id) {
+                Some(t) => self
+                    .interval_of(n)
+                    .saturating_sub(now.saturating_duration_since(*t)),
+                None => StdDuration::ZERO,
+            })
+            .chain([default.saturating_sub(since_cycle)])
+            .min()
+            .unwrap_or(default)
+    }
+
+    /// Longest time between completed cycles before polling counts as stopped.
+    fn poll_time_limit(&self) -> StdDuration {
+        StdDuration::from_secs(self.options.poll_interval_sec * 3 + 30)
+    }
+
+    /// Whether the poll loop still turns, even if its cycles fail. A restart helps
+    /// when it does not.
+    pub fn poll_loop_alive(&self) -> bool {
+        let last = self.poll_state().returned.unwrap_or(self.started);
+        self.clock.instant().saturating_duration_since(last) <= self.poll_time_limit()
+    }
+
+    pub fn last_poll_completed_at(&self) -> Option<DateTime<Utc>> {
+        self.poll_state().completed.map(|(_, at)| at)
+    }
+
+    /// Things wrong with the monitor itself.
+    pub fn problems(&self) -> Result<Vec<MonitorProblem>, StorageError> {
+        let mut out = Vec::new();
+        let now = self.clock.instant();
+        {
+            let poll = self.poll_state();
+            let last = poll.completed.map_or(self.started, |(t, _)| t);
+            let silent_for = now.saturating_duration_since(last);
+            if silent_for > self.poll_time_limit() {
+                out.push(problem(
+                    "polling_stopped",
+                    format!(
+                        "No poll cycle has completed for {}s, so this data is out of date",
+                        silent_for.as_secs()
+                    ),
+                ));
+            }
+            if let Some(e) = &poll.error {
+                out.push(problem(
+                    "poll_cycle_failed",
+                    format!("The last poll cycle failed: {e}"),
+                ));
+            }
+        }
+        out.extend(self.effective_policies(&self.storage.list_nodes()?)?.1);
+
+        let telegram = self.storage.get_telegram_runtime()?;
+        let queue = self.storage.notification_queue_state()?;
+        if telegram.enabled && !telegram.is_ready() {
+            out.push(problem(
+                "notifications_not_configured",
+                "Telegram is turned on but has no bot token or chat ID".into(),
+            ));
+        } else if telegram.enabled
+            && let (Some(error), Some(oldest)) = (&queue.last_error, queue.oldest)
+        {
+            out.push(problem(
+                "notifications_failing",
+                format!(
+                    "{} notification(s) could not be delivered since {}: {error}",
+                    queue.pending,
+                    oldest.format("%Y-%m-%d %H:%M UTC")
+                ),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The fleet-wide policy, with what could not be read from the database.
+    pub fn fleet_policy(&self) -> Result<(AlarmPolicy, Vec<String>), StorageError> {
+        let mut last_valid = self
+            .last_valid_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let stored = self.storage.get_alarm_policy(&last_valid)?;
+        if stored.unreadable.is_empty() {
+            *last_valid = stored.policy.clone();
+        }
+        Ok((stored.policy, stored.unreadable))
+    }
+
+    /// The policy of each node after its overrides.
+    pub(crate) fn effective_policies(
+        &self,
+        nodes: &[NodeRuntime],
+    ) -> Result<(HashMap<i64, AlarmPolicy>, Vec<MonitorProblem>), StorageError> {
+        let (fleet, unreadable) = self.fleet_policy()?;
+        let mut problems = Vec::new();
+        if !unreadable.is_empty() {
+            problems.push(problem(
+                "policy_unreadable",
+                format!(
+                    "Some stored alarm settings cannot be read and use their last known or \
+                     default values: {}. Save the alarm settings again to fix this",
+                    unreadable.join("; ")
+                ),
+            ));
+        }
+        let mut overrides = HashMap::new();
+        for o in self.storage.list_node_overrides()? {
+            if let Some(e) = o.unreadable {
+                problems.push(problem(
+                    "override_unreadable",
+                    format!(
+                        "The alarm override for {} cannot be read, so it follows the fleet \
+                         settings: {e}",
+                        o.host
+                    ),
+                ));
+            }
+            overrides.insert(o.node_id, o.overrides);
+        }
+        let policies = nodes
+            .iter()
+            .map(|n| {
+                let id = n.config.id;
+                let policy = match overrides.get(&id) {
+                    Some(o) => fleet.with_override(o),
+                    None => fleet.clone(),
+                };
+                (id, policy)
+            })
+            .collect();
+        Ok((policies, problems))
     }
 
     pub fn prune_old_data(&self) -> Result<usize, StorageError> {
-        let cutoff = self.now() - Duration::days(i64::from(self.raw_retention_days.max(1)));
-        self.storage.prune_old_samples(cutoff.timestamp())
+        self.storage.prune(self.now(), self.options.retention)
     }
 
     pub async fn probe_node_url(&self, url: &str) -> Result<(NodeSnapshot, u64), String> {
@@ -135,332 +406,88 @@ impl MonitorCore {
         Ok((res.snapshot, res.latency_ms))
     }
 
-    // ---------- Read-Only Fleet Queries (Web UI, CLI, HTTP GET, MCP) ----------
+    // ---------- Notification delivery ----------
 
-    pub fn fleet_summary(&self) -> Result<FleetSummary, StorageError> {
-        let nodes = self.storage.list_nodes_runtime()?;
-        let firing = self
-            .storage
-            .list_alerts(Some(AlertState::Firing), None, 200)?;
-
-        let mut alerts_by_host: HashMap<&str, Vec<&AlertEvent>> = HashMap::new();
-        for a in &firing {
-            alerts_by_host.entry(a.host.as_str()).or_default().push(a);
-        }
-
-        let mut hosts = Vec::with_capacity(nodes.len());
-        let mut online_hosts = 0usize;
-        let mut offline_hosts = 0usize;
-        let mut total_gpus = 0usize;
-        let mut nvidia_gpus = 0usize;
-        let mut amd_gpus = 0usize;
-        let mut mixed_gpu_hosts = 0usize;
-        let mut sensor_errors = 0usize;
-
-        for node in &nodes {
-            let host_alerts = alerts_by_host
-                .get(node.config.name.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let rollup = build_host_rollup(node, host_alerts);
-            if rollup.status == HostStatus::Offline {
-                offline_hosts += 1;
-            } else {
-                online_hosts += 1;
-            }
-            total_gpus += rollup.gpu_count;
-            nvidia_gpus += rollup.nvidia_gpu_count;
-            amd_gpus += rollup.amd_gpu_count;
-            if rollup.nvidia_gpu_count > 0 && rollup.amd_gpu_count > 0 {
-                mixed_gpu_hosts += 1;
-            }
-            sensor_errors += rollup.sensor_error_count;
-            hosts.push(rollup);
-        }
-
-        // Anomalies hoisted first, sorted critical -> warning
-        let mut anomalies: Vec<AnomalyItem> = firing
-            .iter()
-            .map(|a| AnomalyItem {
-                host: a.host.clone(),
-                severity: a.severity,
-                kind: a.kind,
-                metric: a.metric.clone(),
-                device: a.device.clone(),
-                value: a.value,
-                threshold: a.threshold,
-                message: a.message.clone(),
-                since: a.started_at,
-            })
-            .collect();
-        anomalies.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.host.cmp(&b.host)));
-
-        let fleet_status = if anomalies
-            .iter()
-            .any(|a| a.severity == AlertSeverity::Critical)
-            || offline_hosts > 0
+    /// Sends what is queued, unless an earlier failure asked to wait.
+    pub async fn deliver_notifications(&self) -> Result<(), String> {
+        let instant = self.clock.instant();
+        if self
+            .delivery_state()
+            .not_before
+            .is_some_and(|t| instant < t)
         {
-            FleetStatus::Critical
-        } else if !anomalies.is_empty() || sensor_errors > 0 {
-            FleetStatus::Degraded
-        } else {
-            FleetStatus::Healthy
-        };
-
-        Ok(FleetSummary {
-            schema_version: SCHEMA_VERSION,
-            generated_at: self.now(),
-            fleet_status,
-            counts: FleetCounts {
-                total_hosts: hosts.len(),
-                online_hosts,
-                offline_hosts,
-                total_gpus,
-                nvidia_gpus,
-                amd_gpus,
-                mixed_gpu_hosts,
-                firing_alerts: firing.len(),
-                sensor_errors,
-            },
-            anomalies,
-            hosts,
-        })
-    }
-
-    pub fn list_gpus(
-        &self,
-        host_filter: Option<&str>,
-        vendor_filter: Option<GpuVendor>,
-    ) -> Result<Vec<FleetGpuEntry>, StorageError> {
-        let summary = self.fleet_summary()?;
-        let status_map: HashMap<String, HostStatus> = summary
-            .hosts
-            .into_iter()
-            .map(|h| (h.host, h.status))
-            .collect();
-        let nodes = self.storage.list_nodes_runtime()?;
-
-        let mut out = Vec::new();
-        for node in nodes {
-            if let Some(hf) = host_filter
-                && node.config.name != hf
-            {
-                continue;
+            return Ok(());
+        }
+        let result = self.deliver_now().await;
+        let mut state = self.delivery_state();
+        match result {
+            Ok(()) => {
+                *state = DeliveryState::default();
+                Ok(())
             }
-            let status = status_map
-                .get(&node.config.name)
-                .copied()
-                .unwrap_or(HostStatus::Offline);
-            if let Some(snap) = node.latest_snapshot {
-                for gpu in snap.gpus {
-                    if let Some(vf) = vendor_filter
-                        && gpu.vendor != vf
-                    {
-                        continue;
-                    }
-                    out.push(FleetGpuEntry {
-                        host: node.config.name.clone(),
-                        host_status: status,
-                        gpu,
-                    });
-                }
+            Err((message, retry_after)) => {
+                let backoff = DELIVERY_BACKOFF_START
+                    .saturating_mul(1 << state.failures.min(8))
+                    .min(DELIVERY_BACKOFF_MAX);
+                state.failures += 1;
+                state.not_before = Some(instant + retry_after.unwrap_or(backoff).max(backoff));
+                Err(message)
             }
         }
-        Ok(out)
     }
 
-    pub fn inspect_host(&self, host: &str) -> Result<HostDetail, StorageError> {
-        let nodes = self.storage.list_nodes_runtime()?;
-        let node = nodes
-            .into_iter()
-            .find(|n| n.config.name == host)
-            .ok_or_else(|| StorageError::NotFound(format!("host '{host}'")))?;
-        let active_alerts = self
-            .storage
-            .list_alerts(Some(AlertState::Firing), Some(host), 100)?;
-        let alert_refs: Vec<&AlertEvent> = active_alerts.iter().collect();
-        let rollup = build_host_rollup(&node, &alert_refs);
-        let effective_policy = self.storage.get_effective_alarm_policy(host)?;
-        Ok(HostDetail {
-            rollup,
-            snapshot: node.latest_snapshot,
-            active_alerts,
-            effective_policy,
-        })
-    }
-
-    pub fn query_history(
-        &self,
-        host: &str,
-        metric: &str,
-        gpu_index: Option<u32>,
-        window: &str,
-        max_points: usize,
-    ) -> Result<MetricHistoryResponse, StorageError> {
-        let dur = parse_window(window)?;
-        let since_ts = (self.now() - dur).timestamp();
-        let points = self
-            .storage
-            .query_metric_history(host, metric, gpu_index, since_ts, max_points)?;
-
-        let (min, avg, p95, max) = summarize_series(&points);
-        Ok(MetricHistoryResponse {
-            host: host.to_string(),
-            metric: metric.to_string(),
-            gpu_index,
-            window: window.to_string(),
-            min,
-            avg,
-            p95,
-            max,
-            points,
-        })
-    }
-
-    pub fn compare_hosts(
-        &self,
-        metric: &str,
-        limit: usize,
-    ) -> Result<Vec<CompareHostEntry>, StorageError> {
-        let summary = self.fleet_summary()?;
-        let mut entries = Vec::new();
-        match metric {
-            "cpu_temp_c" | "cpu_pct" | "mem_pct" => {
-                for h in summary.hosts {
-                    let val = match metric {
-                        "cpu_temp_c" => h.cpu_temp_c,
-                        "cpu_pct" => h.cpu_pct,
-                        "mem_pct" => h.mem_pct,
-                        _ => None,
-                    };
-                    if let Some(value) = val {
-                        entries.push(CompareHostEntry {
-                            host: h.host,
-                            device: h.cpu_model,
-                            metric: metric.to_string(),
-                            value,
-                            status: h.status,
-                        });
+    async fn deliver_now(&self) -> Result<(), (String, Option<StdDuration>)> {
+        let stored = |e: StorageError| (e.to_string(), None);
+        let cfg = self.storage.get_telegram_runtime().map_err(stored)?;
+        if !cfg.is_ready() {
+            return Ok(());
+        }
+        loop {
+            let queue = self
+                .storage
+                .pending_notifications(self.now(), NOTIFICATION_MAX_AGE, 200)
+                .map_err(stored)?;
+            if queue.is_empty() {
+                return Ok(());
+            }
+            for batch in telegram::batches(&queue, &cfg.dashboard_url) {
+                match self.notifier.send(&cfg, &batch.html).await {
+                    Ok(()) => self
+                        .storage
+                        .mark_notifications_sent(&batch.ids, self.now())
+                        .map_err(stored)?,
+                    Err(e) => {
+                        self.storage
+                            .mark_notifications_failed(&batch.ids, &e.message)
+                            .map_err(stored)?;
+                        return Err((e.message, e.retry_after));
                     }
                 }
             }
-            "gpu_temp_c" | "gpu_util_pct" | "gpu_vram_pct" | "gpu_power_watts" => {
-                let gpus = self.list_gpus(None, None)?;
-                for g in gpus {
-                    let val = match metric {
-                        "gpu_temp_c" => g.gpu.temp_c,
-                        "gpu_util_pct" => g.gpu.util_pct,
-                        "gpu_vram_pct" => g.gpu.vram_pct,
-                        "gpu_power_watts" => g.gpu.power_watts,
-                        _ => None,
-                    };
-                    if let Some(value) = val {
-                        entries.push(CompareHostEntry {
-                            host: g.host,
-                            device: Some(format!("GPU {} ({})", g.gpu.index, g.gpu.model)),
-                            metric: metric.to_string(),
-                            value,
-                            status: g.host_status,
-                        });
-                    }
-                }
-            }
-            _ => {
-                return Err(StorageError::Validation(format!(
-                    "unsupported compare metric '{metric}'"
-                )));
-            }
         }
-        entries.sort_by(|a, b| b.value.total_cmp(&a.value));
-        entries.truncate(limit.clamp(1, 100));
-        Ok(entries)
     }
 
-    pub fn search_sensors(
-        &self,
-        vendor: Option<&str>,
-        min_temp_c: Option<f64>,
-        min_util_pct: Option<f64>,
-        min_vram_pct: Option<f64>,
-    ) -> Result<Vec<SensorMatch>, StorageError> {
-        let nodes = self.storage.list_nodes_runtime()?;
-        let vendor_l = vendor.map(|v| v.to_ascii_lowercase());
-        let mut out = Vec::new();
-
-        for node in nodes {
-            let Some(snap) = node.latest_snapshot else {
-                continue;
-            };
-            let cpu_v = format!("{:?}", snap.cpu.vendor).to_ascii_lowercase();
-            let cpu_match = vendor_l.as_deref().is_none_or(|v| v == cpu_v)
-                && min_temp_c.is_none_or(|t| snap.cpu.temp_c.is_some_and(|x| x >= t))
-                && min_util_pct.is_none_or(|u| snap.cpu.usage_pct.is_some_and(|x| x >= u))
-                && min_vram_pct.is_none();
-            if cpu_match {
-                out.push(SensorMatch {
-                    host: node.config.name.clone(),
-                    sensor_type: "cpu".into(),
-                    device: snap.cpu.model.clone(),
-                    vendor: Some(cpu_v),
-                    temp_c: snap.cpu.temp_c,
-                    util_pct: snap.cpu.usage_pct,
-                    vram_pct: None,
-                });
-            }
-
-            for gpu in snap.gpus {
-                let gv = format!("{:?}", gpu.vendor).to_ascii_lowercase();
-                let gpu_match = vendor_l.as_deref().is_none_or(|v| v == gv)
-                    && min_temp_c.is_none_or(|t| gpu.temp_c.is_some_and(|x| x >= t))
-                    && min_util_pct.is_none_or(|u| gpu.util_pct.is_some_and(|x| x >= u))
-                    && min_vram_pct.is_none_or(|vp| gpu.vram_pct.is_some_and(|x| x >= vp));
-                if gpu_match {
-                    out.push(SensorMatch {
-                        host: node.config.name.clone(),
-                        sensor_type: "gpu".into(),
-                        device: format!("GPU {}: {}", gpu.index, gpu.model),
-                        vendor: Some(gv),
-                        temp_c: gpu.temp_c,
-                        util_pct: gpu.util_pct,
-                        vram_pct: gpu.vram_pct,
-                    });
-                }
-            }
-        }
-        Ok(out)
+    /// How long the delivery loop may sleep unless something new is queued.
+    pub fn next_delivery_in(&self) -> StdDuration {
+        let now = self.clock.instant();
+        self.delivery_state()
+            .not_before
+            .map_or(DELIVERY_BACKOFF_MAX, |t| t.saturating_duration_since(now))
     }
 
-    pub fn health(&self) -> Result<MonitorHealth, StorageError> {
-        let summary = self.fleet_summary()?;
-        Ok(MonitorHealth {
-            status: "ok".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            schema_version: SCHEMA_VERSION,
-            uptime_sec: self.started_at.elapsed().as_secs(),
-            hosts_configured: summary.counts.total_hosts,
-            hosts_online: summary.counts.online_hosts,
-            alerts_firing: summary.counts.firing_alerts,
-            db_size_bytes: self.storage.db_size_bytes(),
-        })
-    }
-
-    // ---------- Settings, Telegram, Nodes, Silences & Users ----------
-
-    pub fn get_settings_redacted(&self) -> Result<MonitorSettingsView, StorageError> {
-        let nodes = self
+    pub async fn test_telegram(&self) -> Result<String, String> {
+        let cfg = self
             .storage
-            .list_nodes_runtime()?
-            .into_iter()
-            .map(|n| n.config)
-            .collect();
-        Ok(MonitorSettingsView {
-            access: self.storage.get_access_settings()?,
-            alarms: self.storage.get_alarm_policy()?,
-            telegram: self.storage.get_telegram_view()?,
-            nodes,
-            host_overrides: self.storage.list_host_overrides()?,
-        })
+            .get_telegram_runtime()
+            .map_err(|e| e.to_string())?;
+        self.notifier
+            .send(&cfg, &telegram::test_message(&cfg.dashboard_url))
+            .await
+            .map_err(|e| e.message)?;
+        Ok("Test notification delivered to Telegram".into())
     }
+
+    // ---------- Settings, Nodes, Silences ----------
 
     pub fn update_access_settings(
         &self,
@@ -472,43 +499,58 @@ impl MonitorCore {
 
     pub fn update_alarm_policy(&self, policy: &AlarmPolicy) -> Result<AlarmPolicy, StorageError> {
         self.storage.set_alarm_policy(policy)?;
+        self.poll_soon.notify_one();
         Ok(policy.clone())
+    }
+
+    pub fn host_overrides(&self) -> Result<Vec<HostAlarmOverride>, StorageError> {
+        self.storage.list_host_overrides(&self.fleet_policy()?.0)
     }
 
     pub fn update_host_alarm_override(
         &self,
         host: &str,
-        policy: &AlarmPolicy,
+        overrides: &AlarmPolicyOverride,
     ) -> Result<(), StorageError> {
         self.storage
-            .set_host_alarm_override(host, policy, self.now())
+            .set_host_override(host, overrides, self.now())?;
+        self.poll_soon.notify_one();
+        Ok(())
     }
 
     pub fn clear_host_alarm_override(&self, host: &str) -> Result<(), StorageError> {
-        self.storage.delete_host_alarm_override(host)
+        self.storage.delete_host_override(host)?;
+        self.poll_soon.notify_one();
+        Ok(())
     }
 
     pub fn update_telegram(
         &self,
         upd: &TelegramSettingsUpdate,
     ) -> Result<TelegramSettingsView, StorageError> {
-        self.storage.update_telegram(upd)
+        let view = self.storage.update_telegram(upd)?;
+        // New settings deserve a fresh attempt instead of the old backoff.
+        *self.delivery_state() = DeliveryState::default();
+        self.deliver_soon.notify_one();
+        self.poll_soon.notify_one();
+        Ok(view)
     }
 
-    pub async fn test_telegram(&self) -> Result<String, String> {
-        let cfg = self
-            .storage
-            .get_telegram_runtime()
-            .map_err(|e| e.to_string())?;
-        self.notifier.send_test(&cfg).await
+    pub fn create_node(&self, req: &NodeConfigUpsert) -> Result<NodeConfigEntry, StorageError> {
+        let entry = self.storage.create_node(req, self.now())?;
+        self.poll_soon.notify_one();
+        Ok(entry)
     }
 
-    pub fn upsert_node(
+    pub fn update_node(
         &self,
-        id: Option<i64>,
+        id: i64,
         req: &NodeConfigUpsert,
     ) -> Result<NodeConfigEntry, StorageError> {
-        self.storage.upsert_node(id, req, self.now())
+        let entry = self.storage.update_node(id, req, self.now())?;
+        self.poll_state().last_polled.remove(&id);
+        self.poll_soon.notify_one();
+        Ok(entry)
     }
 
     pub fn delete_node(&self, id: i64) -> Result<(), StorageError> {
@@ -544,35 +586,73 @@ impl MonitorCore {
         self.storage.delete_silence(id)
     }
 
-    pub fn bootstrap_initial_admin(
+    // ---------- Users & Sessions ----------
+
+    /// Runs password hashing or checking away from the async threads, a few at a time.
+    async fn hashing<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let _permit = self.hashing.acquire().await.expect("never closed");
+        tokio::task::spawn_blocking(work)
+            .await
+            .expect("password hashing does not panic")
+    }
+
+    async fn hash(&self, password: &str) -> Result<String, StorageError> {
+        let password = password.to_string();
+        self.hashing(move || hash_password(&password)).await
+    }
+
+    /// Checks a user's password and returns their id and the hash that matched.
+    async fn check_password(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<(i64, String)>, StorageError> {
+        let found = self.storage.password_hash_of(username)?;
+        let password = password.to_string();
+        Ok(self
+            .hashing(move || {
+                let ok = verify_password(&password, found.as_ref().map(|(_, h)| h.as_str()));
+                found.filter(|_| ok)
+            })
+            .await)
+    }
+
+    /// Creates the first administrator from the web UI, which needs the setup code.
+    pub async fn bootstrap_admin(
         &self,
         req: &BootstrapAdminRequest,
     ) -> Result<(UserView, String), StorageError> {
-        if self.storage.user_count()? > 0 {
-            return Err(StorageError::Conflict(
-                "initial admin user already exists".into(),
-            ));
-        }
-        let user = self.storage.create_user(
-            &CreateUserRequest {
-                username: req.username.clone(),
-                password: req.password.clone(),
-                role: UserRole::Admin,
-                permissions: None,
-            },
+        let hash = self.hash(&req.password).await?;
+        let user = self.storage.create_first_admin(
+            &req.username,
+            &hash,
+            Some(&req.setup_code),
             self.now(),
         )?;
-        let token = self.storage.create_session_for_user(user.id, self.now())?;
-        Ok((user, token))
+        let session = self.storage.create_session(user.id, &hash, self.now())?;
+        session.ok_or_else(|| StorageError::NotFound("the new user".into()))
     }
 
-    pub fn login(
+    /// Creates the first administrator from the command line.
+    pub async fn create_first_admin(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<UserView, StorageError> {
+        let hash = self.hash(password).await?;
+        self.storage
+            .create_first_admin(username, &hash, None, self.now())
+    }
+
+    pub async fn login(
         &self,
         username: &str,
         password: &str,
     ) -> Result<Option<(UserView, String)>, StorageError> {
-        self.storage
-            .authenticate_and_create_session(username, password, self.now())
+        match self.check_password(username, password).await? {
+            Some((id, hash)) => self.storage.create_session(id, &hash, self.now()),
+            None => Ok(None),
+        }
     }
 
     pub fn logout(&self, raw_token: &str) -> Result<(), StorageError> {
@@ -583,157 +663,98 @@ impl MonitorCore {
         self.storage.get_session_user(raw_token, self.now())
     }
 
-    pub fn list_users(&self) -> Result<Vec<UserView>, StorageError> {
-        self.storage.list_users()
+    pub async fn create_user(
+        &self,
+        actor: Actor<'_>,
+        req: &CreateUserRequest,
+    ) -> Result<UserView, StorageError> {
+        let user = NewUser {
+            username: req.username.clone(),
+            password_hash: self.hash(&req.password).await?,
+            role: req.role,
+            permissions: match req.role {
+                UserRole::Admin => UserPermissions::admin_all(),
+                UserRole::Viewer => req
+                    .permissions
+                    .unwrap_or_else(UserPermissions::viewer_default),
+            },
+        };
+        self.storage.create_user(actor, &user, self.now())
     }
 
-    pub fn create_user(&self, req: &CreateUserRequest) -> Result<UserView, StorageError> {
-        self.storage.create_user(req, self.now())
+    /// Changes a user. `keep_session` is the caller's own session, which survives a
+    /// password change when they edit themselves.
+    pub async fn update_user(
+        &self,
+        actor: Actor<'_>,
+        id: i64,
+        req: &UpdateUserRequest,
+        keep_session: Option<String>,
+    ) -> Result<UserView, StorageError> {
+        let password_hash = match req.password.as_deref() {
+            Some(p) if !p.is_empty() => Some(self.hash(p).await?),
+            _ => None,
+        };
+        let change = UserChange {
+            role: req.role,
+            permissions: req.permissions,
+            password_hash,
+            keep_session,
+        };
+        self.storage.update_user(actor, id, &change, self.now())
     }
 
-    pub fn update_user(&self, id: i64, req: &UpdateUserRequest) -> Result<UserView, StorageError> {
-        self.storage.update_user(id, req, self.now())
+    /// Lets a signed-in user change their own password. Returns false if the current
+    /// password is wrong.
+    pub async fn change_own_password(
+        &self,
+        user: &UserView,
+        req: &ChangePasswordRequest,
+        session: &str,
+    ) -> Result<bool, StorageError> {
+        let current = self
+            .check_password(&user.username, &req.current_password)
+            .await?;
+        if current.is_none() {
+            return Ok(false);
+        }
+        let change = UpdateUserRequest {
+            role: None,
+            permissions: None,
+            password: Some(req.new_password.clone()),
+        };
+        self.update_user(
+            Actor::User(user),
+            user.id,
+            &change,
+            Some(session.to_string()),
+        )
+        .await?;
+        Ok(true)
     }
 
-    pub fn delete_user(&self, id: i64) -> Result<(), StorageError> {
-        self.storage.delete_user(id)
-    }
-}
-
-fn build_host_rollup(node: &StoredNodeRuntime, active_alerts: &[&AlertEvent]) -> HostRollup {
-    let has_offline_alert = active_alerts
-        .iter()
-        .any(|a| a.kind == seebeck_protocol::AlertConditionKind::HostOffline);
-    let has_critical = active_alerts
-        .iter()
-        .any(|a| a.severity == AlertSeverity::Critical);
-    let has_warning = !active_alerts.is_empty();
-
-    let status = if has_offline_alert
-        || (node.latest_snapshot.is_none() && node.consecutive_failures > 0)
-        || node.consecutive_failures >= 3
-    {
-        HostStatus::Offline
-    } else if has_critical {
-        HostStatus::Critical
-    } else if has_warning
-        || node
-            .latest_snapshot
-            .as_ref()
-            .is_some_and(|s| !s.sensor_errors.is_empty())
-    {
-        HostStatus::Degraded
-    } else if node.latest_snapshot.is_some() {
-        HostStatus::Online
-    } else {
-        HostStatus::Offline
-    };
-
-    let (
-        cpu_vendor,
-        cpu_model,
-        cpu_pct,
-        cpu_temp_c,
-        mem_pct,
-        mem_used_bytes,
-        mem_total_bytes,
-        gpu_count,
-        nvidia_gpu_count,
-        amd_gpu_count,
-        max_gpu_temp_c,
-        max_gpu_util_pct,
-        max_vram_pct,
-        sensor_error_count,
-    ) = match &node.latest_snapshot {
-        Some(s) => (
-            Some(s.cpu.vendor),
-            Some(s.cpu.model.clone()),
-            s.cpu.usage_pct,
-            s.cpu.temp_c,
-            Some(s.memory.usage_pct),
-            Some(s.memory.used_bytes),
-            Some(s.memory.total_bytes),
-            s.gpus.len(),
-            s.gpus
-                .iter()
-                .filter(|g| g.vendor == GpuVendor::Nvidia)
-                .count(),
-            s.gpus.iter().filter(|g| g.vendor == GpuVendor::Amd).count(),
-            s.gpus.iter().filter_map(|g| g.temp_c).reduce(f64::max),
-            s.gpus.iter().filter_map(|g| g.util_pct).reduce(f64::max),
-            s.gpus.iter().filter_map(|g| g.vram_pct).reduce(f64::max),
-            s.sensor_errors.len(),
-        ),
-        None => (
-            None, None, None, None, None, None, None, 0, 0, 0, None, None, None, 0,
-        ),
-    };
-
-    HostRollup {
-        id: node.config.id,
-        host: node.config.name.clone(),
-        url: node.config.url.clone(),
-        status,
-        enabled: node.config.enabled,
-        cpu_vendor,
-        cpu_model,
-        cpu_pct,
-        cpu_temp_c,
-        mem_pct,
-        mem_used_bytes,
-        mem_total_bytes,
-        gpu_count,
-        nvidia_gpu_count,
-        amd_gpu_count,
-        max_gpu_temp_c,
-        max_gpu_util_pct,
-        max_vram_pct,
-        sensor_error_count,
-        scrape_latency_ms: node.last_latency_ms,
-        last_seen_at: node.last_seen_at,
-        last_error: node.last_error.clone(),
+    pub fn delete_user(&self, actor: Actor<'_>, id: i64) -> Result<(), StorageError> {
+        self.storage.delete_user(actor, id)
     }
 }
 
-pub fn parse_window(window: &str) -> Result<Duration, StorageError> {
-    let w = window.trim().to_ascii_lowercase();
-    if let Some(m) = w.strip_suffix('m') {
-        let n = m
-            .parse::<i64>()
-            .map_err(|_| StorageError::Validation(format!("invalid window '{window}'")))?;
-        return Ok(Duration::minutes(n.clamp(1, 43_200)));
+pub(crate) fn problem(code: &str, message: String) -> MonitorProblem {
+    MonitorProblem {
+        code: code.into(),
+        message,
     }
-    if let Some(h) = w.strip_suffix('h') {
-        let n = h
-            .parse::<i64>()
-            .map_err(|_| StorageError::Validation(format!("invalid window '{window}'")))?;
-        return Ok(Duration::hours(n.clamp(1, 2160)));
-    }
-    if let Some(d) = w.strip_suffix('d') {
-        let n = d
-            .parse::<i64>()
-            .map_err(|_| StorageError::Validation(format!("invalid window '{window}'")))?;
-        return Ok(Duration::days(n.clamp(1, 90)));
-    }
-    Err(StorageError::Validation(format!(
-        "invalid window '{window}'; use e.g. 15m, 1h, 6h, 24h, 7d"
-    )))
 }
 
-fn summarize_series(
-    points: &[seebeck_protocol::HistoryPoint],
-) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
-    if points.is_empty() {
-        return (None, None, None, None);
+fn log_transition(t: &AlertTransition) {
+    match t {
+        AlertTransition::Fired(a) => {
+            warn!(host = %a.host, severity = ?a.severity, "alert: {}", a.message);
+        }
+        AlertTransition::Escalated(a) => {
+            warn!(host = %a.host, severity = ?a.severity, "alert is worse: {}", a.message);
+        }
+        AlertTransition::Resolved(a) => {
+            info!(host = %a.host, reason = ?a.resolution, "alert over: {}", a.message);
+        }
     }
-    let mut vals: Vec<f64> = points.iter().map(|p| p.value).collect();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let min = vals[0];
-    let max = vals[vals.len() - 1];
-    let avg = (vals.iter().sum::<f64>() / vals.len() as f64 * 10.0).round() / 10.0;
-    let p95_idx = ((vals.len() as f64 * 0.95).ceil() as usize)
-        .saturating_sub(1)
-        .min(vals.len() - 1);
-    let p95 = vals[p95_idx];
-    (Some(min), Some(avg), Some(p95), Some(max))
 }

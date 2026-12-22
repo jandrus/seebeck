@@ -1,544 +1,404 @@
+//! Alert engine: turns findings into incidents and queues notifications.
+//!
+//! An incident opens after its condition has held for `for_sec`, and closes only when
+//! a fresh reading shows it is over. Missing data does neither.
+
 use chrono::{DateTime, Utc};
-use seebeck_protocol::{
-    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, GpuPowerState, SilenceRecord,
-    ThresholdPair,
-};
+use rusqlite::Transaction;
+use seebeck_protocol::{AlarmPolicy, AlertEvent, AlertResolution, AlertSeverity};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use crate::storage::{Storage, StorageError, StoredNodeRuntime};
+use crate::rules::{self, Check, Finding, HostContext, PollOutcome};
+use crate::storage::alerts::{
+    self as store, ActiveSilence, AlertDetails, FiringAlert, NotificationKind,
+};
+use crate::storage::nodes::NodeRuntime;
+use crate::storage::{Result, Storage};
 
+/// A change to an incident in this cycle.
 #[derive(Debug, Clone)]
 pub enum AlertTransition {
     Fired(AlertEvent),
-    Renotify(AlertEvent),
+    Escalated(AlertEvent),
     Resolved(AlertEvent),
 }
 
-#[derive(Debug, Clone)]
-struct CandidateBreach {
-    fingerprint: String,
-    host: String,
-    device: Option<String>,
-    kind: AlertConditionKind,
-    severity: AlertSeverity,
-    metric: String,
-    value: Option<f64>,
-    threshold: Option<f64>,
-    message: String,
-    for_sec: u64,
+/// Everything one evaluation needs besides the stored incidents.
+pub struct Cycle<'a> {
+    pub nodes: &'a [NodeRuntime],
+    pub policies: &'a HashMap<i64, AlarmPolicy>,
+    pub outcomes: &'a HashMap<i64, PollOutcome>,
+    /// Default poll interval, for nodes without their own.
+    pub poll_interval_sec: u64,
+    /// Whether notifications can be delivered. While they cannot, incidents stay
+    /// unannounced, and are announced once they can.
+    pub notify: bool,
+    pub notify_resolved: bool,
+    pub now: DateTime<Utc>,
 }
 
-/// Stateful alarm evaluation engine tracking `for_sec` pending durations and hysteresis.
+#[derive(Debug, Default)]
+pub struct CycleResult {
+    pub transitions: Vec<AlertTransition>,
+    pub queued: usize,
+}
+
+/// How long a condition has held, from fresh readings only.
+#[derive(Debug, Clone, Copy)]
+struct Timer {
+    warn_since: Option<DateTime<Utc>>,
+    crit_since: Option<DateTime<Utc>>,
+    last_checked: DateTime<Utc>,
+}
+
 #[derive(Default)]
 pub struct AlertEngine {
-    pending_since: Mutex<HashMap<String, DateTime<Utc>>>,
+    timers: Mutex<HashMap<String, Timer>>,
 }
 
 impl AlertEngine {
-    pub fn evaluate_fleet(
-        &self,
-        storage: &Storage,
-        nodes: &[StoredNodeRuntime],
-        now: DateTime<Utc>,
-    ) -> Result<Vec<AlertTransition>, StorageError> {
-        let silences = storage.list_active_silences(now)?;
-        let existing_firing = storage.get_firing_alerts_with_notify_ts()?;
-        let firing_map: HashMap<String, (AlertEvent, Option<DateTime<Utc>>)> = existing_firing
-            .into_iter()
-            .map(|r| (r.alert.fingerprint.clone(), (r.alert, r.last_notified_at)))
+    pub fn evaluate(&self, storage: &Storage, cycle: &Cycle<'_>) -> Result<CycleResult> {
+        let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+        // Work on a copy, so that a failed transaction leaves the timers as they were.
+        let mut next_timers = timers.clone();
+        let result = storage.transaction(|tx| run(tx, cycle, &mut next_timers))?;
+        *timers = next_timers;
+        Ok(result)
+    }
+}
+
+fn run(
+    tx: &Transaction<'_>,
+    cycle: &Cycle<'_>,
+    timers: &mut HashMap<String, Timer>,
+) -> Result<CycleResult> {
+    let silences = store::active_silences(tx, cycle.now)?;
+    let mut open: HashMap<i64, Vec<FiringAlert>> = HashMap::new();
+    for alert in store::firing(tx)? {
+        open.entry(alert.node_id).or_default().push(alert);
+    }
+
+    let mut result = CycleResult::default();
+    let mut live_timers: HashSet<String> = HashSet::new();
+    for node in cycle.nodes {
+        let incidents = open.remove(&node.config.id).unwrap_or_default();
+        HostRun {
+            tx,
+            cycle,
+            silences: &silences,
+            node,
+            policy: &cycle.policies[&node.config.id],
+            timers,
+            live_timers: &mut live_timers,
+            result: &mut result,
+        }
+        .run(incidents)?;
+    }
+    timers.retain(|key, _| live_timers.contains(key));
+    Ok(result)
+}
+
+struct HostRun<'a> {
+    tx: &'a Transaction<'a>,
+    cycle: &'a Cycle<'a>,
+    silences: &'a [ActiveSilence],
+    node: &'a NodeRuntime,
+    policy: &'a AlarmPolicy,
+    timers: &'a mut HashMap<String, Timer>,
+    live_timers: &'a mut HashSet<String>,
+    result: &'a mut CycleResult,
+}
+
+impl HostRun<'_> {
+    fn run(&mut self, incidents: Vec<FiringAlert>) -> Result<()> {
+        let id = self.node.config.id;
+        if !self.node.config.enabled {
+            for alert in incidents {
+                self.close(alert, AlertResolution::HostDisabled)?;
+            }
+            return Ok(());
+        }
+
+        let outcome = self
+            .cycle
+            .outcomes
+            .get(&id)
+            .copied()
+            .unwrap_or(PollOutcome::NotPolled);
+        let poll_interval_sec = self.node.poll_interval_sec(self.cycle.poll_interval_sec);
+        let findings = rules::evaluate(&HostContext {
+            node: self.node,
+            policy: self.policy,
+            outcome,
+            poll_interval_sec,
+            now: self.cycle.now,
+        });
+        let stale_limit = rules::stale_limit_sec(self.node, self.policy, poll_interval_sec) as i64;
+
+        let prefix = format!("{id}:");
+        // Conditions not checked now keep their timers for as long as the host exists.
+        let known: Vec<String> = self
+            .timers
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
             .collect();
+        self.live_timers.extend(known);
 
-        let mut active_candidates: Vec<CandidateBreach> = Vec::new();
-        let mut policy_by_host: HashMap<String, AlarmPolicy> = HashMap::new();
+        let mut incidents: HashMap<String, FiringAlert> = incidents
+            .into_iter()
+            .map(|a| (a.event.fingerprint.clone(), a))
+            .collect();
+        for finding in findings {
+            let fingerprint = format!("{prefix}{}", finding.key);
+            let incident = incidents.remove(&fingerprint);
+            self.apply(finding, fingerprint, incident, stale_limit)?;
+        }
+        for (fingerprint, alert) in incidents {
+            let key = fingerprint.strip_prefix(&prefix).unwrap_or(&fingerprint);
+            self.without_finding(key, alert, outcome, stale_limit)?;
+        }
+        Ok(())
+    }
 
-        for node in nodes {
-            if !node.config.enabled {
-                continue;
+    /// Handles a condition that fresh evidence speaks to.
+    fn apply(
+        &mut self,
+        finding: Finding,
+        fingerprint: String,
+        incident: Option<FiringAlert>,
+        stale_limit: i64,
+    ) -> Result<()> {
+        let now = self.cycle.now;
+        let current = incident.as_ref().map(|a| a.event.severity);
+        let (warn_met, crit_met) = levels_met(&finding.check, current);
+
+        let timer = self.timers.entry(fingerprint.clone()).or_insert(Timer {
+            warn_since: None,
+            crit_since: None,
+            last_checked: now,
+        });
+        // Two hot readings with a long silence between them do not show that it was
+        // hot throughout. A negative gap means the monitor's clock was set back.
+        if !(0..=stale_limit).contains(&(now - timer.last_checked).num_seconds()) {
+            timer.warn_since = None;
+            timer.crit_since = None;
+        }
+        timer.last_checked = now;
+        let held = |met: bool, since: &mut Option<DateTime<Utc>>| {
+            if !met {
+                *since = None;
+                return false;
             }
-            let host = &node.config.name;
-            let policy = storage.get_effective_alarm_policy(host)?;
-            policy_by_host.insert(host.clone(), policy.clone());
+            (now - *since.get_or_insert(now)).num_seconds() >= finding.for_sec as i64
+        };
+        let warn_held = held(warn_met, &mut timer.warn_since);
+        let crit_held = held(crit_met, &mut timer.crit_since);
 
-            // 1. Offline check
-            let offline_breach = check_offline(node, &policy, now);
-            let is_offline = offline_breach.is_some();
-            if let Some(b) = offline_breach {
-                active_candidates.push(b);
-            }
+        let severity = if crit_met && (crit_held || current == Some(AlertSeverity::Critical)) {
+            Some(AlertSeverity::Critical)
+        } else if warn_met && (warn_held || current.is_some()) {
+            Some(AlertSeverity::Warning)
+        } else {
+            None
+        };
+        if warn_met || crit_met {
+            self.live_timers.insert(fingerprint.clone());
+        } else {
+            self.live_timers.remove(&fingerprint);
+        }
 
-            // Do not fire stale metric thresholds while node is offline
-            if is_offline {
-                continue;
-            }
-
-            let Some(snap) = &node.latest_snapshot else {
-                continue;
+        let Some(severity) = severity else {
+            return match incident {
+                Some(alert) => self.close(alert, AlertResolution::Recovered),
+                None => Ok(()),
             };
-
-            // 2. Stale telemetry / high scrape latency
-            if policy.stale_telemetry_enabled {
-                let age_sec = (now - snap.collected_at).num_seconds().max(0) as u64;
-                if age_sec > policy.stale_after_sec {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: format!("{host}::stale_telemetry"),
-                        host: host.clone(),
-                        device: None,
-                        kind: AlertConditionKind::StaleTelemetry,
-                        severity: AlertSeverity::Warning,
-                        metric: "telemetry.age_sec".into(),
-                        value: Some(age_sec as f64),
-                        threshold: Some(policy.stale_after_sec as f64),
-                        message: format!(
-                            "Telemetry on {host} is stale ({age_sec}s old, limit {}s)",
-                            policy.stale_after_sec
-                        ),
-                        for_sec: 0,
-                    });
-                } else if let Some(lat) = node.last_latency_ms
-                    && lat > policy.high_latency_ms
-                {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: format!("{host}::high_latency"),
-                        host: host.clone(),
-                        device: None,
-                        kind: AlertConditionKind::StaleTelemetry,
-                        severity: AlertSeverity::Warning,
-                        metric: "scrape.latency_ms".into(),
-                        value: Some(lat as f64),
-                        threshold: Some(policy.high_latency_ms as f64),
-                        message: format!(
-                            "High scrape latency on {host}: {lat}ms (limit {}ms)",
-                            policy.high_latency_ms
-                        ),
-                        for_sec: 30,
-                    });
-                }
+        };
+        let details = describe(&finding, severity);
+        let silenced = self.is_silenced(finding.kind);
+        let (id, announced, last_notified_at) = match &incident {
+            Some(a) => {
+                store::confirm_incident(self.tx, a.event.id, &details, now)?;
+                (a.event.id, a.announced, a.last_notified_at)
             }
-
-            // 3. CPU Temperature
-            if let Some(temp_c) = snap.cpu.temp_c {
-                let fp = format!("{host}::cpu_temp");
-                let already_firing = firing_map.contains_key(&fp);
-                if let Some((sev, thr)) = eval_threshold(
-                    temp_c,
-                    &policy.cpu_temp,
-                    policy.hysteresis_c,
-                    already_firing,
-                ) {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: fp,
-                        host: host.clone(),
-                        device: Some(snap.cpu.model.clone()),
-                        kind: AlertConditionKind::CpuTemp,
-                        severity: sev,
-                        metric: "cpu.temp_c".into(),
-                        value: Some(temp_c),
-                        threshold: Some(thr),
-                        message: format!(
-                            "CPU temperature on {host} ({}) is {temp_c:.1}°C (threshold {thr:.1}°C)",
-                            snap.cpu.model
-                        ),
-                        for_sec: policy.cpu_temp.for_sec,
-                    });
-                }
+            None => {
+                let id = store::open_incident(
+                    self.tx,
+                    self.node.config.id,
+                    &fingerprint,
+                    finding.kind,
+                    finding.device_id.as_deref(),
+                    &details,
+                    now,
+                )?;
+                (id, None, None)
             }
+        };
+        store::set_flags(self.tx, id, false, silenced)?;
+        let event = store::event_by_id(self.tx, id)?;
+        match current {
+            None => self
+                .result
+                .transitions
+                .push(AlertTransition::Fired(event.clone())),
+            Some(before) if severity > before => self
+                .result
+                .transitions
+                .push(AlertTransition::Escalated(event.clone())),
+            Some(_) => {}
+        }
+        self.announce(&event, announced, last_notified_at)
+    }
 
-            // 4. CPU Usage %
-            if let Some(usage) = snap.cpu.usage_pct {
-                let fp = format!("{host}::cpu_usage");
-                let already_firing = firing_map.contains_key(&fp);
-                if let Some((sev, thr)) = eval_threshold(
-                    usage,
-                    &policy.cpu_usage_pct,
-                    policy.hysteresis_pct,
-                    already_firing,
-                ) {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: fp,
-                        host: host.clone(),
-                        device: Some(snap.cpu.model.clone()),
-                        kind: AlertConditionKind::CpuUsage,
-                        severity: sev,
-                        metric: "cpu.usage_pct".into(),
-                        value: Some(usage),
-                        threshold: Some(thr),
-                        message: format!(
-                            "CPU utilization on {host} is {usage:.1}% (threshold {thr:.1}%)"
-                        ),
-                        for_sec: policy.cpu_usage_pct.for_sec,
-                    });
-                }
+    /// Handles an open incident that nothing in this cycle speaks to.
+    fn without_finding(
+        &mut self,
+        key: &str,
+        alert: FiringAlert,
+        outcome: PollOutcome,
+        stale_limit: i64,
+    ) -> Result<()> {
+        if !rules::is_enabled(alert.event.kind, self.policy) {
+            return self.close(alert, AlertResolution::RuleDisabled);
+        }
+        if outcome == PollOutcome::NewSample {
+            if key.starts_with(rules::SENSOR_ERROR_KEY) {
+                return self.close(alert, AlertResolution::Recovered);
             }
-
-            // 5. Memory Usage %
+            // The operator reset the baseline, so this device is gone on purpose.
+            if let Some(device) = &alert.device_id
+                && !self.node.baseline_gpus.iter().any(|b| b.id == *device)
             {
-                let fp = format!("{host}::memory_usage");
-                let already_firing = firing_map.contains_key(&fp);
-                if let Some((sev, thr)) = eval_threshold(
-                    snap.memory.usage_pct,
-                    &policy.memory_usage_pct,
-                    policy.hysteresis_pct,
-                    already_firing,
-                ) {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: fp,
-                        host: host.clone(),
-                        device: None,
-                        kind: AlertConditionKind::MemoryUsage,
-                        severity: sev,
-                        metric: "memory.usage_pct".into(),
-                        value: Some(snap.memory.usage_pct),
-                        threshold: Some(thr),
-                        message: format!(
-                            "Memory utilization on {host} is {:.1}% (threshold {thr:.1}%)",
-                            snap.memory.usage_pct
-                        ),
-                        for_sec: policy.memory_usage_pct.for_sec,
-                    });
-                }
-            }
-
-            // 6. Per-GPU alarms (Temp, Hotspot, Util High, Util Idle, VRAM)
-            for gpu in &snap.gpus {
-                let dev_label = format!("GPU {} ({})", gpu.index, gpu.model);
-
-                if let Some(t) = gpu.temp_c {
-                    let fp = format!("{host}::gpu:{}:temp", gpu.index);
-                    let already_firing = firing_map.contains_key(&fp);
-                    if let Some((sev, thr)) =
-                        eval_threshold(t, &policy.gpu_temp, policy.hysteresis_c, already_firing)
-                    {
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: fp,
-                            host: host.clone(),
-                            device: Some(dev_label.clone()),
-                            kind: AlertConditionKind::GpuTemp,
-                            severity: sev,
-                            metric: format!("gpu.{}.temp_c", gpu.index),
-                            value: Some(t),
-                            threshold: Some(thr),
-                            message: format!(
-                                "{dev_label} on {host} temperature is {t:.1}°C (threshold {thr:.1}°C)"
-                            ),
-                            for_sec: policy.gpu_temp.for_sec,
-                        });
-                    }
-                }
-
-                if let Some(ht) = gpu.hotspot_temp_c {
-                    let fp = format!("{host}::gpu:{}:hotspot", gpu.index);
-                    let already_firing = firing_map.contains_key(&fp);
-                    if let Some((sev, thr)) = eval_threshold(
-                        ht,
-                        &policy.gpu_hotspot_temp,
-                        policy.hysteresis_c,
-                        already_firing,
-                    ) {
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: fp,
-                            host: host.clone(),
-                            device: Some(dev_label.clone()),
-                            kind: AlertConditionKind::GpuHotspotTemp,
-                            severity: sev,
-                            metric: format!("gpu.{}.hotspot_temp_c", gpu.index),
-                            value: Some(ht),
-                            threshold: Some(thr),
-                            message: format!(
-                                "{dev_label} on {host} hotspot temperature is {ht:.1}°C (threshold {thr:.1}°C)"
-                            ),
-                            for_sec: policy.gpu_hotspot_temp.for_sec,
-                        });
-                    }
-                }
-
-                if let Some(util) = gpu.util_pct {
-                    let fp_high = format!("{host}::gpu:{}:util_high", gpu.index);
-                    let already_high = firing_map.contains_key(&fp_high);
-                    if let Some((sev, thr)) = eval_threshold(
-                        util,
-                        &policy.gpu_usage_high_pct,
-                        policy.hysteresis_pct,
-                        already_high,
-                    ) {
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: fp_high,
-                            host: host.clone(),
-                            device: Some(dev_label.clone()),
-                            kind: AlertConditionKind::GpuUsageHigh,
-                            severity: sev,
-                            metric: format!("gpu.{}.util_pct", gpu.index),
-                            value: Some(util),
-                            threshold: Some(thr),
-                            message: format!(
-                                "{dev_label} on {host} utilization is {util:.1}% (threshold {thr:.1}%)"
-                            ),
-                            for_sec: policy.gpu_usage_high_pct.for_sec,
-                        });
-                    }
-
-                    if policy.gpu_usage_idle_enabled
-                        && gpu.power_state != GpuPowerState::Suspended
-                        && util <= policy.gpu_usage_idle_below_pct
-                    {
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: format!("{host}::gpu:{}:util_idle", gpu.index),
-                            host: host.clone(),
-                            device: Some(dev_label.clone()),
-                            kind: AlertConditionKind::GpuUsageIdle,
-                            severity: AlertSeverity::Warning,
-                            metric: format!("gpu.{}.util_pct", gpu.index),
-                            value: Some(util),
-                            threshold: Some(policy.gpu_usage_idle_below_pct),
-                            message: format!(
-                                "{dev_label} on {host} has been idle ({util:.1}% <= {:.1}%)",
-                                policy.gpu_usage_idle_below_pct
-                            ),
-                            for_sec: policy.gpu_usage_idle_for_sec,
-                        });
-                    }
-                }
-
-                if let Some(vp) = gpu.vram_pct {
-                    let fp = format!("{host}::gpu:{}:vram", gpu.index);
-                    let already_firing = firing_map.contains_key(&fp);
-                    if let Some((sev, thr)) = eval_threshold(
-                        vp,
-                        &policy.gpu_vram_pct,
-                        policy.hysteresis_pct,
-                        already_firing,
-                    ) {
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: fp,
-                            host: host.clone(),
-                            device: Some(dev_label.clone()),
-                            kind: AlertConditionKind::GpuVramUsage,
-                            severity: sev,
-                            metric: format!("gpu.{}.vram_pct", gpu.index),
-                            value: Some(vp),
-                            threshold: Some(thr),
-                            message: format!(
-                                "{dev_label} on {host} VRAM usage is {vp:.1}% (threshold {thr:.1}%)"
-                            ),
-                            for_sec: policy.gpu_vram_pct.for_sec,
-                        });
-                    }
-                }
-            }
-
-            // 7. Sensor Errors reported by the node
-            if policy.sensor_error_enabled {
-                for err in &snap.sensor_errors {
-                    let dev = err.device.clone().unwrap_or_else(|| err.component.clone());
-                    let fp = format!("{host}::sensor_error:{}:{}", err.code, dev);
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: fp,
-                        host: host.clone(),
-                        device: Some(dev),
-                        kind: AlertConditionKind::SensorError,
-                        severity: if err.code == "nvml_init_failed" {
-                            AlertSeverity::Critical
-                        } else {
-                            AlertSeverity::Warning
-                        },
-                        metric: format!("sensor_error.{}", err.code),
-                        value: None,
-                        threshold: None,
-                        message: format!("Sensor error on {host} [{}]: {}", err.code, err.message),
-                        for_sec: policy.sensor_error_for_sec,
-                    });
-                }
-            }
-
-            // 8. Hardware Drop Detection (GPU disappeared from PCI/driver or CPU temp vanished)
-            if policy.hardware_drop_enabled {
-                if let Some(expected_gpus) = node.baseline_gpu_count {
-                    let current = snap.gpus.len() as u32;
-                    if current < expected_gpus {
-                        let current_uuids: HashSet<&str> =
-                            snap.gpus.iter().filter_map(|g| g.uuid.as_deref()).collect();
-                        let missing: Vec<&str> = node
-                            .baseline_gpu_uuids
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|u| !current_uuids.contains(u))
-                            .collect();
-                        let missing_note = if missing.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" (missing UUIDs: {})", missing.join(", "))
-                        };
-                        active_candidates.push(CandidateBreach {
-                            fingerprint: format!("{host}::hardware_drop:gpu_count"),
-                            host: host.clone(),
-                            device: Some("gpu_inventory".into()),
-                            kind: AlertConditionKind::HardwareDropped,
-                            severity: AlertSeverity::Critical,
-                            metric: "gpu.count".into(),
-                            value: Some(f64::from(current)),
-                            threshold: Some(f64::from(expected_gpus)),
-                            message: format!(
-                                "GPU count dropped on {host}: detected {current}, previously saw {expected_gpus}{missing_note}"
-                            ),
-                            for_sec: 30,
-                        });
-                    }
-                }
-                if node.baseline_has_cpu_temp && snap.cpu.temp_c.is_none() {
-                    active_candidates.push(CandidateBreach {
-                        fingerprint: format!("{host}::hardware_drop:cpu_temp"),
-                        host: host.clone(),
-                        device: Some(snap.cpu.model.clone()),
-                        kind: AlertConditionKind::HardwareDropped,
-                        severity: AlertSeverity::Warning,
-                        metric: "cpu.temp_c".into(),
-                        value: None,
-                        threshold: None,
-                        message: format!(
-                            "CPU temperature sensor disappeared on {host} ({})",
-                            snap.cpu.model
-                        ),
-                        for_sec: 30,
-                    });
-                }
+                return self.close(alert, AlertResolution::DeviceRemoved);
             }
         }
 
-        // Apply pending `for_sec` durations & compute transitions
-        let mut transitions = Vec::new();
-        let mut seen_candidate_fps: HashSet<String> = HashSet::new();
-        let mut still_firing_fps: HashSet<String> = HashSet::new();
-        let mut pending = self.pending_since.lock().unwrap_or_else(|e| e.into_inner());
+        let age = (self.cycle.now - alert.event.last_seen_at).num_seconds();
+        let no_data =
+            age > stale_limit || rules::is_offline(self.node, self.policy, self.cycle.now);
+        let silenced = self.is_silenced(alert.event.kind);
+        store::set_flags(self.tx, alert.event.id, no_data, silenced)?;
+        let event = store::event_by_id(self.tx, alert.event.id)?;
+        self.announce(&event, alert.announced, alert.last_notified_at)
+    }
 
-        for cand in active_candidates {
-            seen_candidate_fps.insert(cand.fingerprint.clone());
-            let onset = *pending.entry(cand.fingerprint.clone()).or_insert(now);
-            let elapsed_sec = (now - onset).num_seconds().max(0) as u64;
-            let already_firing = firing_map.contains_key(&cand.fingerprint);
-
-            if !already_firing && elapsed_sec < cand.for_sec {
-                continue;
-            }
-
-            let silenced = is_silenced(&cand.host, cand.kind, &silences);
-            let (alert, newly_fired) = storage.upsert_firing_alert(
-                &cand.fingerprint,
-                &cand.host,
-                cand.device.as_deref(),
-                cand.kind,
-                cand.severity,
-                &cand.metric,
-                cand.value,
-                cand.threshold,
-                &cand.message,
-                silenced,
-                now,
-            )?;
-            still_firing_fps.insert(cand.fingerprint.clone());
-
-            if newly_fired {
-                if !silenced {
-                    storage.mark_alert_notified(alert.id, now)?;
-                    transitions.push(AlertTransition::Fired(alert));
-                }
-            } else if !silenced {
-                let renotify_min = policy_by_host
-                    .get(&cand.host)
-                    .map(|p| p.renotify_interval_min)
-                    .unwrap_or(60);
-                if renotify_min > 0 {
-                    let last_notified = firing_map
-                        .get(&cand.fingerprint)
-                        .and_then(|(_, ts)| *ts)
-                        .unwrap_or(alert.started_at);
-                    if (now - last_notified).num_minutes() >= i64::from(renotify_min) {
-                        storage.mark_alert_notified(alert.id, now)?;
-                        transitions.push(AlertTransition::Renotify(alert));
-                    }
-                }
-            }
+    fn close(&mut self, alert: FiringAlert, resolution: AlertResolution) -> Result<()> {
+        store::close_incident(self.tx, alert.event.id, resolution, self.cycle.now)?;
+        let event = store::event_by_id(self.tx, alert.event.id)?;
+        let tell = resolution == AlertResolution::Recovered
+            && alert.announced.is_some()
+            && self.cycle.notify_resolved
+            && !self.is_silenced(event.kind);
+        if tell && self.cycle.notify {
+            self.queue(NotificationKind::Resolved, &event)?;
         }
+        self.result
+            .transitions
+            .push(AlertTransition::Resolved(event));
+        Ok(())
+    }
 
-        // Clear pending timers for cleared candidates
-        pending.retain(|fp, _| seen_candidate_fps.contains(fp));
-
-        // Resolve any previously firing alerts no longer active
-        for (fp, (prev_alert, _)) in firing_map {
-            if !still_firing_fps.contains(&fp)
-                && let Some(resolved) = storage.resolve_alert(&fp, now)?
-                && !prev_alert.silenced
-            {
-                transitions.push(AlertTransition::Resolved(resolved));
-            }
+    /// Queues a notification if the operator does not know about this incident yet, has
+    /// not heard how bad it got, or is due a reminder.
+    fn announce(
+        &mut self,
+        event: &AlertEvent,
+        announced: Option<AlertSeverity>,
+        last_notified_at: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        if event.silenced || !self.cycle.notify {
+            return Ok(());
         }
+        let kind = match announced {
+            None => NotificationKind::Fired,
+            Some(known) if event.severity > known => NotificationKind::Escalated,
+            Some(_) => {
+                let every = i64::from(self.policy.renotify_interval_min);
+                let due =
+                    last_notified_at.is_none_or(|t| (self.cycle.now - t).num_minutes() >= every);
+                // Reminders must not pile up while delivery is failing.
+                if every == 0 || !due || store::has_undelivered(self.tx, event.id)? {
+                    return Ok(());
+                }
+                NotificationKind::Reminder
+            }
+        };
+        self.queue(kind, event)
+    }
 
-        Ok(transitions)
+    fn queue(&mut self, kind: NotificationKind, event: &AlertEvent) -> Result<()> {
+        store::queue_notification(self.tx, kind, event, self.cycle.now)?;
+        self.result.queued += 1;
+        Ok(())
+    }
+
+    fn is_silenced(&self, kind: seebeck_protocol::AlertConditionKind) -> bool {
+        self.silences
+            .iter()
+            .any(|s| s.covers(self.node.config.id, kind))
     }
 }
 
-fn check_offline(
-    node: &StoredNodeRuntime,
-    policy: &AlarmPolicy,
-    now: DateTime<Utc>,
-) -> Option<CandidateBreach> {
-    if !policy.offline_enabled || node.consecutive_failures == 0 {
-        return None;
-    }
-    let failed_sec = node
-        .first_failure_at
-        .map(|t| (now - t).num_seconds().max(0) as u64)
-        .unwrap_or(0);
-    if node.consecutive_failures >= policy.offline_after_failures
-        || failed_sec >= policy.offline_after_sec
-    {
-        let reason = node.last_error.as_deref().unwrap_or("node unreachable");
-        Some(CandidateBreach {
-            fingerprint: format!("{}::host_offline", node.config.name),
-            host: node.config.name.clone(),
-            device: None,
-            kind: AlertConditionKind::HostOffline,
-            severity: AlertSeverity::Critical,
-            metric: "host.online".into(),
-            value: Some(0.0),
-            threshold: Some(1.0),
-            message: format!(
-                "Host {} is offline ({} consecutive failures): {reason}",
-                node.config.name, node.consecutive_failures
-            ),
-            for_sec: 0,
-        })
-    } else {
-        None
+/// Which levels the reading is at. The margin applies only to a level the incident
+/// has already reached, so it can hold an alert but never raise one.
+fn levels_met(check: &Check, current: Option<AlertSeverity>) -> (bool, bool) {
+    match check {
+        Check::Level {
+            value,
+            warn,
+            crit,
+            margin,
+            ..
+        } => {
+            let slack = |reached: bool| if reached { *margin } else { 0.0 };
+            (
+                *value >= warn - slack(current.is_some()),
+                *value >= crit - slack(current == Some(AlertSeverity::Critical)),
+            )
+        }
+        Check::Condition {
+            problem, severity, ..
+        } => {
+            let active = problem.is_some();
+            (active, active && *severity == AlertSeverity::Critical)
+        }
     }
 }
 
-fn eval_threshold(
-    value: f64,
-    pair: &ThresholdPair,
-    hysteresis: f64,
-    already_firing: bool,
-) -> Option<(AlertSeverity, f64)> {
-    if !pair.enabled {
-        return None;
-    }
-    let margin = if already_firing {
-        hysteresis.max(0.0)
-    } else {
-        0.0
+fn describe(finding: &Finding, severity: AlertSeverity) -> AlertDetails {
+    let (value, threshold, message) = match &finding.check {
+        Check::Level {
+            value,
+            warn,
+            crit,
+            subject,
+            unit,
+            ..
+        } => {
+            let limit = match severity {
+                AlertSeverity::Critical => crit,
+                AlertSeverity::Warning => warn,
+            };
+            (
+                Some(*value),
+                Some(*limit),
+                format!("{subject} is {value:.1}{unit} (threshold {limit:.1}{unit})"),
+            )
+        }
+        Check::Condition {
+            problem,
+            value,
+            threshold,
+            ..
+        } => (*value, *threshold, problem.clone().unwrap_or_default()),
     };
-    if value >= (pair.crit - margin) {
-        Some((AlertSeverity::Critical, pair.crit))
-    } else if value >= (pair.warn - margin) {
-        Some((AlertSeverity::Warning, pair.warn))
-    } else {
-        None
+    AlertDetails {
+        severity,
+        device: finding.device.clone(),
+        metric: finding.metric.clone(),
+        value,
+        threshold,
+        message,
     }
-}
-
-fn is_silenced(host: &str, kind: AlertConditionKind, silences: &[SilenceRecord]) -> bool {
-    silences.iter().any(|s| {
-        let host_ok = s.host.as_deref().is_none_or(|h| h == host);
-        let kind_ok = s.kind.is_none_or(|k| k == kind);
-        host_ok && kind_ok
-    })
 }

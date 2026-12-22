@@ -17,11 +17,15 @@ chrono.workspace = true
 clap.workspace = true
 hex = "0.4"
 mime_guess = "2"
+nix = { version = "0.30", features = ["fs", "user"] }
+percent-encoding = "2"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+rpassword = "7"
 rust-embed = "8"
 schemars.workspace = true
+sd-notify = "0.5"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -32,5 +36,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

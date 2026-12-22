@@ -126,7 +126,7 @@ pub struct HostRollup {
     pub scrape_latency_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<DateTime<Utc>>,
-    /// Seconds since a poll last succeeded.
+    /// Age of these readings: seconds since the host last sent a new one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_age_sec: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

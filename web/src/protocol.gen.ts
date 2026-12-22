@@ -347,7 +347,7 @@ export interface HostRollup {
   cpu_pct?: number | null;
   cpu_temp_c?: number | null;
   cpu_vendor?: CpuVendor | null;
-  /** Seconds since a poll last succeeded. */
+  /** Age of these readings: seconds since the host last sent a new one. */
   data_age_sec?: number | null;
   enabled: boolean;
   gpu_count: number;

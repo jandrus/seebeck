@@ -1,0 +1,348 @@
+use rusqlite::{Connection, Transaction, params};
+use seebeck_protocol::{AlarmPolicy, AlarmPolicyOverride, NodeSnapshot};
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::StorageError;
+use super::nodes::BaselineGpu;
+
+pub const CURRENT_VERSION: u32 = 2;
+
+/// Tables that did not change since version 1.
+const UNCHANGED: &str = "
+CREATE TABLE IF NOT EXISTS kv_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+    can_view_dashboard INTEGER NOT NULL DEFAULT 1,
+    can_manage_silences INTEGER NOT NULL DEFAULT 0,
+    can_manage_alarms INTEGER NOT NULL DEFAULT 0,
+    can_manage_telegram INTEGER NOT NULL DEFAULT 0,
+    can_manage_nodes INTEGER NOT NULL DEFAULT 0,
+    can_manage_users INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+";
+
+/// Everything that describes a host is keyed by node id, so a rename keeps it and
+/// a delete removes it.
+const V2_TABLES: &str = "
+CREATE TABLE nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    poll_interval_sec INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    baseline_gpus_json TEXT NOT NULL DEFAULT '[]',
+    baseline_has_cpu_temp INTEGER NOT NULL DEFAULT 0,
+    last_seen_at TEXT,
+    last_latency_ms INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    first_failure_at TEXT,
+    last_error TEXT,
+    latest_snapshot_json TEXT,
+    last_collected_at TEXT,
+    advanced_at TEXT,
+    clock_skew_sec INTEGER
+);
+
+CREATE TABLE node_overrides (
+    node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+    override_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE host_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL,
+    cpu_pct REAL,
+    cpu_temp_c REAL,
+    mem_pct REAL,
+    mem_used_bytes INTEGER,
+    mem_total_bytes INTEGER,
+    sensor_error_count INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER
+);
+CREATE INDEX idx_host_samples_node_ts ON host_samples(node_id, ts);
+CREATE INDEX idx_host_samples_ts ON host_samples(ts);
+
+CREATE TABLE gpu_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    gpu_id TEXT NOT NULL,
+    gpu_index INTEGER NOT NULL,
+    vendor TEXT NOT NULL,
+    model TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    temp_c REAL,
+    hotspot_temp_c REAL,
+    util_pct REAL,
+    vram_pct REAL,
+    vram_used_bytes INTEGER,
+    vram_total_bytes INTEGER,
+    power_watts REAL
+);
+CREATE INDEX idx_gpu_samples_gpu_ts ON gpu_samples(node_id, gpu_id, ts);
+CREATE INDEX idx_gpu_samples_ts ON gpu_samples(ts);
+
+CREATE TABLE alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    device TEXT,
+    device_id TEXT,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('firing', 'resolved')),
+    metric TEXT NOT NULL,
+    value REAL,
+    threshold REAL,
+    message TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution TEXT,
+    no_data INTEGER NOT NULL DEFAULT 0,
+    silenced INTEGER NOT NULL DEFAULT 0,
+    announced_severity TEXT,
+    last_notified_at TEXT
+);
+-- One row per incident, and at most one open incident per condition.
+CREATE UNIQUE INDEX idx_alerts_open ON alerts(fingerprint) WHERE state = 'firing';
+CREATE INDEX idx_alerts_state_seen ON alerts(state, last_seen_at);
+CREATE INDEX idx_alerts_node ON alerts(node_id);
+
+CREATE TABLE silences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
+    kind TEXT,
+    reason TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL
+);
+CREATE INDEX idx_silences_ends ON silences(ends_at);
+
+-- Notifications waiting for delivery, written in the same transaction as the alert change.
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    event_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    sent_at TEXT,
+    dropped_at TEXT
+);
+CREATE INDEX idx_notifications_open ON notifications(id)
+    WHERE sent_at IS NULL AND dropped_at IS NULL;
+CREATE INDEX idx_notifications_alert ON notifications(alert_id);
+";
+
+/// Brings the database to [`CURRENT_VERSION`]. A version 1 file on disk is copied to
+/// `<name>.v1-backup` first.
+pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), StorageError> {
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    match version {
+        CURRENT_VERSION => return Ok(()),
+        0 | 1 => {}
+        newer => {
+            return Err(StorageError::Validation(format!(
+                "this database has schema version {newer}, but this version of seebeck only \
+                 knows version {CURRENT_VERSION}. Install a newer seebeck"
+            )));
+        }
+    }
+
+    if version == 1
+        && let Some(path) = path
+    {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".v1-backup");
+        if !Path::new(&backup).exists() {
+            conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+            super::make_private(Path::new(&backup))?;
+        }
+    }
+
+    // Rebuilding tables needs foreign keys off, which only works outside a transaction.
+    conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+    let tx = conn.transaction()?;
+    tx.execute_batch(UNCHANGED)?;
+    if version == 0 {
+        tx.execute_batch(V2_TABLES)?;
+    } else {
+        upgrade_v1(&tx)?;
+    }
+    let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get(0)
+    })?;
+    if broken > 0 {
+        return Err(StorageError::Validation(format!(
+            "database upgrade left {broken} broken references and was not applied"
+        )));
+    }
+    tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
+    tx.commit()?;
+    conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    Ok(())
+}
+
+fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    const RENAMED: [&str; 5] = ["nodes", "host_samples", "gpu_samples", "alerts", "silences"];
+    for index in [
+        "idx_host_samples_host_ts",
+        "idx_gpu_samples_host_ts",
+        "idx_alerts_state",
+        "idx_silences_ends",
+    ] {
+        tx.execute_batch(&format!("DROP INDEX IF EXISTS {index}"))?;
+    }
+    for table in RENAMED {
+        tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO v1_{table}"))?;
+    }
+    tx.execute_batch(V2_TABLES)?;
+
+    // Rows of hosts that no longer exist are left behind on purpose.
+    tx.execute_batch(
+        "INSERT INTO nodes (id, name, url, enabled, tags_json, poll_interval_sec, created_at,
+                            updated_at, baseline_has_cpu_temp, last_seen_at, last_latency_ms,
+                            consecutive_failures, first_failure_at, last_error, latest_snapshot_json)
+         SELECT id, name, url, enabled, tags_json, poll_interval_sec, created_at,
+                updated_at, baseline_has_cpu_temp, last_seen_at, last_latency_ms,
+                consecutive_failures, first_failure_at, last_error, latest_snapshot_json
+         FROM v1_nodes;
+
+         INSERT INTO host_samples (node_id, ts, cpu_pct, cpu_temp_c, mem_pct, mem_used_bytes,
+                                   mem_total_bytes, sensor_error_count, latency_ms)
+         SELECT n.id, s.ts, s.cpu_pct, s.cpu_temp_c, s.mem_pct, s.mem_used_bytes,
+                s.mem_total_bytes, s.sensor_error_count, s.latency_ms
+         FROM v1_host_samples s JOIN nodes n ON n.name = s.host;
+
+         INSERT INTO gpu_samples (node_id, gpu_id, gpu_index, vendor, model, ts, temp_c,
+                                  hotspot_temp_c, util_pct, vram_pct, vram_used_bytes,
+                                  vram_total_bytes, power_watts)
+         SELECT n.id, 'index:' || s.gpu_index, s.gpu_index, s.vendor, s.model, s.ts, s.temp_c,
+                s.hotspot_temp_c, s.util_pct, s.vram_pct, s.vram_used_bytes,
+                s.vram_total_bytes, s.power_watts
+         FROM v1_gpu_samples s JOIN nodes n ON n.name = s.host;
+
+         INSERT INTO silences (id, node_id, kind, reason, created_by, starts_at, ends_at)
+         SELECT s.id, n.id, s.kind, s.reason, s.created_by, s.starts_at, s.ends_at
+         FROM v1_silences s LEFT JOIN nodes n ON n.name = s.host
+         WHERE s.host IS NULL OR n.id IS NOT NULL;
+
+         INSERT INTO alerts (id, node_id, fingerprint, device, kind, severity, state, metric,
+                             value, threshold, message, started_at, last_seen_at, resolved_at,
+                             resolution, silenced, announced_severity, last_notified_at)
+         SELECT a.id, n.id, n.id || ':' || substr(a.fingerprint, length(a.host) + 3), a.device,
+                a.kind, a.severity, a.state, a.metric, a.value, a.threshold, a.message,
+                a.started_at, a.last_seen_at, a.resolved_at,
+                CASE a.state WHEN 'resolved' THEN 'recovered' END, a.silenced,
+                CASE WHEN a.last_notified_at IS NOT NULL THEN a.severity END, a.last_notified_at
+         FROM v1_alerts a JOIN nodes n ON n.name = a.host;",
+    )?;
+
+    let mut gpu_ids: Vec<(i64, HashMap<u32, String>)> = Vec::new();
+    {
+        let mut stmt =
+            tx.prepare("SELECT id, latest_snapshot_json, baseline_gpu_uuids_json FROM v1_nodes")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let snapshot: Option<NodeSnapshot> = r
+                .get::<_, Option<String>>(1)?
+                .and_then(|j| serde_json::from_str(&j).ok());
+            let known: Vec<String> =
+                serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+            let gpus = snapshot.map(|s| s.gpus).unwrap_or_default();
+
+            let mut baseline: Vec<BaselineGpu> = gpus.iter().map(BaselineGpu::from).collect();
+            for id in known {
+                if !baseline.iter().any(|b| b.id == id) {
+                    baseline.push(BaselineGpu {
+                        id,
+                        model: "GPU".into(),
+                        pci_bus_id: None,
+                    });
+                }
+            }
+            tx.execute(
+                "UPDATE nodes SET baseline_gpus_json = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&baseline)?, id],
+            )?;
+            gpu_ids.push((id, gpus.iter().map(|g| (g.index, g.stable_id())).collect()));
+        }
+    }
+
+    // Version 1 knew GPUs only by position. Attach that history to the card that was
+    // last seen there.
+    for (node_id, by_index) in &gpu_ids {
+        for (index, gpu_id) in by_index {
+            tx.execute(
+                "UPDATE gpu_samples SET gpu_id = ?1 WHERE node_id = ?2 AND gpu_index = ?3",
+                params![gpu_id, node_id, index],
+            )?;
+            let old = format!("{node_id}:gpu:{index}:");
+            let new = format!("{node_id}:gpu:{gpu_id}:");
+            tx.execute(
+                "UPDATE alerts SET fingerprint = ?1 || substr(fingerprint, length(?2) + 1),
+                                   device_id = ?3
+                 WHERE node_id = ?4 AND substr(fingerprint, 1, length(?2)) = ?2",
+                params![new, old, gpu_id, node_id],
+            )?;
+        }
+    }
+
+    upgrade_v1_overrides(tx)?;
+    for table in RENAMED {
+        tx.execute_batch(&format!("DROP TABLE v1_{table}"))?;
+    }
+    tx.execute_batch("DROP TABLE host_overrides")?;
+    Ok(())
+}
+
+/// Version 1 stored a full copy of the policy for each host. Keep only what differs.
+fn upgrade_v1_overrides(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    let fleet = super::load_policy(tx, &AlarmPolicy::default())?.policy;
+    let mut stmt = tx.prepare(
+        "SELECT n.id, o.policy_json, o.updated_at
+         FROM host_overrides o JOIN nodes n ON n.name = o.host",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let node_id: i64 = r.get(0)?;
+        let host = AlarmPolicy::from_stored(&r.get::<_, String>(1)?, &fleet).policy;
+        let overrides = AlarmPolicyOverride::difference(&fleet, &host);
+        if !overrides.is_empty() {
+            tx.execute(
+                "INSERT INTO node_overrides (node_id, override_json, updated_at)
+                 VALUES (?1, ?2, ?3)",
+                params![
+                    node_id,
+                    serde_json::to_string(&overrides)?,
+                    r.get::<_, String>(2)?
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
