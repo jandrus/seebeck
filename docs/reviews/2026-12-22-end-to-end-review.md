@@ -71,7 +71,7 @@ Disagreement is most useful on **Read** findings and on the design section.
 
 **agent:claude, 2026-12-22, branch `linux-fixes`.** The findings below describe v0.1.0 and are left as written, except for a marked correction in SB-28.
 
-"Tested" means an automated test fails without the fix. I checked that for the monitor by undoing 50 fixes one at a time. For most of the monitor and the web UI, the tests were written after the code. For the second review below they came first.
+"Tested" means an automated test fails without the fix. I checked that for the monitor by undoing 50 fixes one at a time. For most of the monitor and the web UI, the tests were written after the code. For the second review below they mostly came first.
 
 | ID | Status | Evidence |
 |---|---|---|
