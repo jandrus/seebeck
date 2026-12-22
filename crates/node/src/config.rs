@@ -1,4 +1,4 @@
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv4Net};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -40,6 +40,18 @@ impl AllowedSource {
     }
 }
 
+/// Callers are compared as plain IPv4, so `::ffff:10.0.1.5` must be read as 10.0.1.5.
+fn plain_ipv4(net: IpNet) -> IpNet {
+    if let IpNet::V6(v6) = net
+        && let Some(v4) = v6.addr().to_ipv4_mapped()
+        && let Some(prefix) = v6.prefix_len().checked_sub(96)
+        && let Ok(net) = Ipv4Net::new(v4, prefix)
+    {
+        return net.into();
+    }
+    net
+}
+
 impl FromStr for AllowedSource {
     type Err = String;
 
@@ -47,7 +59,7 @@ impl FromStr for AllowedSource {
         let s = s.trim();
         s.parse::<IpNet>()
             .or_else(|_| s.parse::<IpAddr>().map(IpNet::from))
-            .map(Self)
+            .map(|net| Self(plain_ipv4(net)))
             .map_err(|_| format!("'{s}' is not an IP address or network (e.g. 10.0.1.0/24)"))
     }
 }
@@ -91,13 +103,18 @@ impl Default for NodeConfig {
 
 impl NodeConfig {
     pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            // Only a file that is really absent: one that is out of reach may hold a
+            // list of allowed addresses.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => {
+                return Err(ConfigError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
         let cfg: Self = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source,

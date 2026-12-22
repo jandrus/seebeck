@@ -128,8 +128,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
                 .await
                 .map_err(|e| (1, format!("failed to bind {}: {e}", cfg.bind)))?;
             info!(bind = %cfg.bind, interval_sec = cfg.poll_interval_sec, "seebeck-node listening (HTTP GET/HEAD only)");
-            let _ = sd_notify::notify(&[NotifyState::Ready]);
-            tokio::spawn(feed_watchdog(sampler));
+            tokio::spawn(report_to_systemd(sampler));
 
             axum::serve(
                 listener,
@@ -269,9 +268,14 @@ async fn shutdown_signal() {
     }
 }
 
-/// Tells systemd the node is alive for as long as CPU and memory sampling works.
-/// A stuck GPU driver is reported to the monitor instead, as a restart cannot fix it.
-async fn feed_watchdog(sampler: Arc<Sampler>) {
+/// Tells systemd the node is ready after the first reading, and alive for as long as
+/// CPU and memory sampling works. A stuck GPU driver is reported to the monitor
+/// instead, as a restart cannot fix it.
+async fn report_to_systemd(sampler: Arc<Sampler>) {
+    while !sampler.has_started() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = sd_notify::notify(&[NotifyState::Ready]);
     let Some(limit) = sd_notify::watchdog_enabled() else {
         return;
     };

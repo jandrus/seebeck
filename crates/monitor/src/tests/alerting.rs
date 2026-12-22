@@ -362,6 +362,17 @@ async fn a_gpu_first_seen_without_a_uuid_is_not_counted_twice() {
 }
 
 #[tokio::test]
+async fn an_id_invented_by_an_old_node_does_not_leave_a_missing_gpu() {
+    let b = bench().await;
+    let id = |s: &NodeSnapshot| format!("amd-{}", s.gpus[0].pci_bus_id.as_ref().unwrap());
+    b.run("rig-01", 10, |s| s.gpus[0].uuid = Some(id(s))).await;
+    b.run("rig-01", 60, |_| {}).await;
+    let node = &b.core.storage.list_nodes().unwrap()[0];
+    assert_eq!(node.baseline_gpus.len(), 2);
+    assert_eq!(b.firing(), []);
+}
+
+#[tokio::test]
 async fn a_suspended_gpu_is_not_hot() {
     let b = bench().await;
     b.policy(|p| p.gpu_temp.for_sec = 0);

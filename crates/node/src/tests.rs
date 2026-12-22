@@ -246,6 +246,41 @@ fn a_suspended_amd_gpu_is_listed_but_not_read() {
     assert_eq!(sample.gpus[0].temp_c, Some(64.0));
 }
 
+#[test]
+fn an_amd_gpu_whose_id_cannot_be_read_gets_no_invented_one() {
+    let dir = TempDir::new().unwrap();
+    amd_card(dir.path(), "active\n");
+    let uuid = || {
+        AmdDrmReader::new(dir.path().into(), PciIdDb::default())
+            .read_gpus()
+            .gpus[0]
+            .uuid
+            .clone()
+    };
+    // Older cards have no such file, so the address is the best there is.
+    assert_eq!(uuid().as_deref(), Some("amd-0000:03:00.0"));
+    let id = "class/drm/card0/device/unique_id";
+    write_fixture(dir.path(), id, "9f8e7d6c5b4a3210\n");
+    assert_eq!(uuid().as_deref(), Some("9f8e7d6c5b4a3210"));
+    // The driver refuses for a moment, for example while it resets the card.
+    write_fixture(dir.path(), id, "\n");
+    assert_eq!(uuid(), None);
+}
+
+#[test]
+fn an_amd_reading_the_chip_lacks_is_not_a_fault() {
+    use collector::amd_drm::{Reading, classify};
+    let failed_with = |errno| classify(Err(std::io::Error::from_raw_os_error(errno)));
+    assert_eq!(classify(Ok("42\n".into())), Reading::Value(42));
+    // EOPNOTSUPP and EINVAL: the driver has no such reading for this card.
+    assert_eq!(failed_with(95), Reading::Unsupported);
+    assert_eq!(failed_with(22), Reading::Unsupported);
+    // EPERM comes during a reset, EIO from a broken card.
+    assert!(matches!(failed_with(1), Reading::Failed(_)));
+    assert!(matches!(failed_with(5), Reading::Failed(_)));
+    assert!(matches!(classify(Ok("n/a".into())), Reading::Failed(_)));
+}
+
 fn nvidia_pci_device(root: &Path, address: &str, driver: Option<&str>) {
     let dev = format!("bus/pci/devices/{address}");
     write_fixture(root, &format!("{dev}/vendor"), "0x10de\n");
@@ -393,6 +428,28 @@ fn a_hung_gpu_driver_blocks_only_itself_and_is_reported() {
     drop(release);
 }
 
+struct HangingHost(std::sync::Mutex<mpsc::Receiver<()>>);
+impl HostSource for HangingHost {
+    fn read_host(&self) -> HostSample {
+        let _ = self.0.lock().unwrap().recv();
+        host_sample(50.0)
+    }
+}
+
+#[test]
+fn a_host_read_that_never_returns_is_noticed_without_a_first_sample() {
+    let (release, blocked) = mpsc::channel();
+    let host = Arc::new(HangingHost(std::sync::Mutex::new(blocked)));
+    let collector = Arc::new(TelemetryCollector::new(host, vec![], None));
+    let sampler = Sampler::start(collector, Duration::from_secs(5));
+    let now = Instant::now();
+    assert_eq!(sampler.health(now).status, "starting");
+    let late = now + sampler.stall_after() + Duration::from_secs(1);
+    let health = sampler.health(late);
+    assert_eq!((health.status.as_str(), health.ready), ("stalled", false));
+    drop(release);
+}
+
 #[test]
 fn when_every_source_stops_the_timestamp_stops_and_health_fails() {
     let sampler = Sampler::idle(host_sample(97.0), vec![], Duration::from_secs(5));
@@ -492,7 +549,14 @@ async fn node_http_enforces_strict_get_head_only() {
 
 #[tokio::test]
 async fn allow_from_limits_who_can_read() {
-    let app = test_router(&["10.0.1.5", "192.168.7.0/24", "fd00::/8"]);
+    let app = test_router(&[
+        "10.0.1.5",
+        "192.168.7.0/24",
+        "fd00::/8",
+        // IPv4 written as IPv6, as some tools show it.
+        "::ffff:10.9.0.1",
+        "::ffff:10.8.0.0/112",
+    ]);
     for (peer, expected) in [
         ("10.0.1.5:4000", StatusCode::OK),
         ("10.0.1.6:4000", StatusCode::FORBIDDEN),
@@ -500,6 +564,9 @@ async fn allow_from_limits_who_can_read() {
         ("[::ffff:10.0.1.5]:4000", StatusCode::OK),
         ("[::ffff:10.0.1.6]:4000", StatusCode::FORBIDDEN),
         ("[fd00::1]:4000", StatusCode::OK),
+        ("10.9.0.1:4000", StatusCode::OK),
+        ("10.8.0.1:4000", StatusCode::OK),
+        ("10.7.0.1:4000", StatusCode::FORBIDDEN),
         // Local diagnostics always work.
         ("127.0.0.1:4000", StatusCode::OK),
         ("[::1]:4000", StatusCode::OK),
@@ -598,6 +665,26 @@ fn setup_saves_allow_from_and_keeps_it_on_a_later_run() {
     let cfg = NodeConfig::load_or_default(&path).unwrap();
     assert_eq!(cfg.poll_interval_sec, 7);
     assert_eq!(cfg.allow_from, vec!["10.0.1.5", "192.168.7.0/24"]);
+}
+
+#[test]
+fn allow_from_can_be_cleared_with_any() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("node.toml");
+    for (given, saved) in [("10.0.1.5", vec!["10.0.1.5"]), ("any", vec![])] {
+        let mut opts = setup_options(&path);
+        opts.allow_from = vec![given.into()];
+        assert_eq!(setup::run_setup(opts).unwrap().allow_from, saved);
+    }
+}
+
+#[test]
+fn a_config_that_cannot_be_reached_is_not_treated_as_absent() {
+    let dir = TempDir::new().unwrap();
+    assert!(NodeConfig::load_or_default(&dir.path().join("none.toml")).is_ok());
+    // Like a directory without access, but this also fails for root.
+    fs::write(dir.path().join("file"), "").unwrap();
+    assert!(NodeConfig::load_or_default(&dir.path().join("file/node.toml")).is_err());
 }
 
 #[test]

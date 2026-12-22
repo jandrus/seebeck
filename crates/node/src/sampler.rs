@@ -135,11 +135,19 @@ impl Sampler {
         ))
     }
 
+    /// Whether CPU and memory were read at least once.
+    pub fn has_started(&self) -> bool {
+        self.host.latest().is_some()
+    }
+
     pub fn health(&self, now: Instant) -> NodeHealth {
         let limit = self.stall_after();
         let host = self.host.latest();
         let snapshot = self.snapshot(now);
-        let host_stalled = host.as_ref().is_some_and(|h| h.age(now) > limit);
+        let host_stalled = match &host {
+            Some(h) => h.age(now) > limit,
+            None => now.saturating_duration_since(self.started_at) > limit,
+        };
         let status = match &snapshot {
             _ if host_stalled => "stalled",
             None => "starting",

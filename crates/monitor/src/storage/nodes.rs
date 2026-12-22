@@ -61,8 +61,11 @@ fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) {
         let id = gpu_id(gpu, baseline);
         // The card was first seen without its UUID and now has one.
         if gpu.uuid.is_some() {
-            let provisional = gpu.pci_bus_id.as_ref().map(|p| format!("pci:{p}"));
-            baseline.retain(|b| Some(&b.id) != provisional.as_ref());
+            // Nodes of version 0.1.0 made up an id from the address in that case.
+            if let Some(pci) = &gpu.pci_bus_id {
+                let provisional = [format!("pci:{pci}"), format!("amd-{pci}")];
+                baseline.retain(|b| b.id == id || !provisional.contains(&b.id));
+            }
         }
         match baseline.iter_mut().find(|b| b.id == id) {
             Some(known) => {

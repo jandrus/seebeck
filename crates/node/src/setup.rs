@@ -10,7 +10,7 @@ pub struct SetupOptions {
     pub poll_interval_sec: Option<u64>,
     pub hostname_override: Option<String>,
     pub non_interactive: bool,
-    /// Replaces the saved list when not empty.
+    /// Replaces the saved list when not empty. The word `any` clears it.
     pub allow_from: Vec<String>,
 }
 
@@ -63,14 +63,14 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
     }
 
     if !opts.allow_from.is_empty() {
-        cfg.allow_from = opts.allow_from;
+        cfg.allow_from = without_any(opts.allow_from);
     } else if !opts.non_interactive && io::stdin().is_terminal() {
         let current = cfg.allow_from.join(", ");
         let ans = prompt_default(
-            "Monitor address allowed to read this node (comma-separated IPs or networks, blank = anyone)",
-            &current,
+            "Monitor address allowed to read this node (comma-separated IPs or networks, or any)",
+            if current.is_empty() { "any" } else { &current },
         )?;
-        cfg.allow_from = split_list(&ans);
+        cfg.allow_from = without_any(split_list(&ans));
     }
 
     cfg.save(&opts.config_path).map_err(|e| e.to_string())?;
@@ -91,6 +91,14 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
     }
 
     Ok(cfg)
+}
+
+/// `any` on its own means no limit. Next to an address it stays, and is refused.
+fn without_any(list: Vec<String>) -> Vec<String> {
+    match list.as_slice() {
+        [only] if only == "any" => Vec::new(),
+        _ => list,
+    }
 }
 
 /// Splits `a, b c` into its entries.

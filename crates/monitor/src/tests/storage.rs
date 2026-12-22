@@ -52,6 +52,33 @@ fn a_v1_database_is_upgraded_and_backed_up() {
 }
 
 #[test]
+fn an_upgraded_database_is_private_with_all_its_files() {
+    let (dir, path) = v1_database();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o640)).unwrap();
+    let _open = Storage::open(&path).unwrap();
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let file = file.unwrap().path();
+        assert_eq!(mode(&file), 0o600, "{}", file.display());
+    }
+    assert!(dir.path().join("monitor.db-wal").exists());
+}
+
+#[test]
+fn a_backup_that_was_interrupted_is_made_again() {
+    let (dir, path) = v1_database();
+    // SQLite may leave half a file when it is stopped while writing one.
+    let part = dir.path().join("monitor.db.v1-backup.part");
+    std::fs::write(&part, "half a database").unwrap();
+    Storage::open(&path).unwrap();
+    assert!(!part.exists());
+    let nodes: u32 = Connection::open(dir.path().join("monitor.db.v1-backup"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(nodes, 2);
+}
+
+#[test]
 fn a_v1_override_keeps_only_what_differs() {
     let (_dir, path) = v1_database();
     let storage = Storage::open(&path).unwrap();

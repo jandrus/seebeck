@@ -1,7 +1,9 @@
 use seebeck_protocol::{SensorError, TempSensorReading, UnsupportedReading};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::collector::amd_drm::is_not_supplied;
 use crate::collector::procfs::round1;
 
 /// Trusted Linux kernel CPU hwmon drivers (avoids bogus motherboard WMI/SuperIO sensors).
@@ -58,7 +60,13 @@ impl HwmonReader {
                 if !TRUSTED_CPU_DRIVERS.contains(&chip_name.as_str()) {
                     continue;
                 }
-                read_chip_temp_sensors(&chip_dir, &chip_name, &mut sensors, &mut errors);
+                let missing =
+                    read_chip_temp_sensors(&chip_dir, &chip_name, &mut sensors, &mut errors);
+                unsupported.extend(missing.into_iter().map(|label| UnsupportedReading {
+                    reading: format!("cpu.temp.{label}"),
+                    device: Some(chip_name.clone()),
+                    reason: "The driver has no such reading for this CPU".into(),
+                }));
             }
         }
 
@@ -141,25 +149,27 @@ impl HwmonReader {
                         });
                     }
                 }
-                Err(msg) => errors.push(SensorError {
+                Err(e) => errors.push(SensorError {
                     component: "hwmon".into(),
                     code: "hwmon_read_error".into(),
                     device: Some(temp_path.display().to_string()),
-                    message: msg,
+                    message: e.to_string(),
                 }),
             }
         }
     }
 }
 
+/// Returns the labels of sensors that the driver lists but does not supply.
 pub fn read_chip_temp_sensors(
     chip_dir: &Path,
     chip_name: &str,
     out: &mut Vec<TempSensorReading>,
     errors: &mut Vec<SensorError>,
-) {
+) -> Vec<String> {
+    let mut not_supplied = Vec::new();
     let Ok(entries) = fs::read_dir(chip_dir) else {
-        return;
+        return not_supplied;
     };
     let mut input_files: Vec<(u32, PathBuf)> = entries
         .flatten()
@@ -206,16 +216,18 @@ pub fn read_chip_temp_sensors(
                     });
                 }
             }
-            Err(msg) => {
+            Err(e) if is_not_supplied(&e) => not_supplied.push(label),
+            Err(e) => {
                 errors.push(SensorError {
                     component: "hwmon".into(),
                     code: "hwmon_read_error".into(),
                     device: Some(path.display().to_string()),
-                    message: format!("Failed reading {chip_name}/{label}: {msg}"),
+                    message: format!("Failed reading {chip_name}/{label}: {e}"),
                 });
             }
         }
     }
+    not_supplied
 }
 
 fn pick_primary_cpu_temp(sensors: &[TempSensorReading]) -> (Option<f64>, Option<String>) {
@@ -258,12 +270,12 @@ fn pick_primary_cpu_temp(sensors: &[TempSensorReading]) -> (Option<f64>, Option<
     )
 }
 
-pub fn parse_millidegrees(path: &Path) -> Result<f64, String> {
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let milli = raw
-        .trim()
-        .parse::<i64>()
-        .map_err(|e| format!("parse error '{}': {e}", raw.trim()))?;
+pub fn parse_millidegrees(path: &Path) -> io::Result<f64> {
+    let raw = fs::read_to_string(path)?;
+    let milli = raw.trim().parse::<i64>().map_err(|e| {
+        let what = format!("parse error '{}': {e}", raw.trim());
+        io::Error::new(io::ErrorKind::InvalidData, what)
+    })?;
     Ok(milli as f64 / 1000.0)
 }
 

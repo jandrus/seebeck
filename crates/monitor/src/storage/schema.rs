@@ -175,11 +175,15 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     if version == 1
         && let Some(path) = path
     {
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(".v1-backup");
-        if !Path::new(&backup).exists() {
-            conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
-            super::make_private(Path::new(&backup))?;
+        let backup = super::with_suffix(path, ".v1-backup");
+        if !backup.exists() {
+            // Under another name until it is complete, so that a backup which was
+            // interrupted is never taken for a good one.
+            let part = super::with_suffix(path, ".v1-backup.part");
+            super::create_private(&part)?;
+            conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])?;
+            std::fs::File::open(&part)?.sync_all()?;
+            std::fs::rename(&part, &backup)?;
         }
     }
 

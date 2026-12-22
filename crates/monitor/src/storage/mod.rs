@@ -79,11 +79,15 @@ impl Storage {
         }
         // The file holds the bot token and password hashes.
         if !path.exists() {
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(path)?;
+            create_private(path)?;
+        }
+        // Before SQLite opens it, because its -wal and -shm files copy this mode.
+        make_private(path)?;
+        for suffix in ["-wal", "-shm"] {
+            let extra = with_suffix(path, suffix);
+            if extra.exists() {
+                make_private(&extra)?;
+            }
         }
         let mut conn = Connection::open(path)?;
         conn.execute_batch(
@@ -100,7 +104,6 @@ impl Storage {
         )?;
         conn.execute("DROP TABLE write_check", [])?;
         schema::migrate(&mut conn, Some(path))?;
-        make_private(path)?;
         Ok(Self {
             path: path.to_path_buf(),
             conn: Mutex::new(conn),
@@ -255,8 +258,30 @@ pub struct Retention {
     pub alert_days: u32,
 }
 
+/// `monitor.db` and `-wal` give `monitor.db-wal`.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// An empty file that only its owner can read. An existing one is replaced.
+fn create_private(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    make_private(path)
+}
+
+/// Takes away what the group and others may do.
 fn make_private(path: &Path) -> Result<()> {
-    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(path, Permissions::from_mode(mode & 0o700))?;
+    }
     Ok(())
 }
 

@@ -95,13 +95,17 @@ impl Default for MonitorConfig {
 
 impl MonitorConfig {
     pub fn load_or_default(path: &Path) -> Result<Self, MonitorConfigError> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = std::fs::read_to_string(path).map_err(|source| MonitorConfigError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            // Only a file that is really absent, not one that is out of reach.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => {
+                return Err(MonitorConfigError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
         let cfg: Self = toml::from_str(&raw).map_err(|source| MonitorConfigError::Parse {
             path: path.to_path_buf(),
             source,

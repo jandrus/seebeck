@@ -159,4 +159,6 @@ fn a_v0_1_0_config_still_loads_and_mistakes_are_errors() {
         std::fs::write(&path, bad).unwrap();
         assert!(MonitorConfig::load_or_default(&path).is_err(), "{bad}");
     }
+    // Not absent, but out of reach.
+    assert!(MonitorConfig::load_or_default(&path.join("monitor.toml")).is_err());
 }

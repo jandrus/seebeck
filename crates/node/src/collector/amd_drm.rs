@@ -1,5 +1,8 @@
-use seebeck_protocol::{GpuMetrics, GpuPowerState, GpuVendor, SensorError, TempSensorReading};
+use seebeck_protocol::{
+    GpuMetrics, GpuPowerState, GpuVendor, SensorError, TempSensorReading, UnsupportedReading,
+};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::collector::hwmon::read_chip_temp_sensors;
@@ -25,13 +28,9 @@ impl GpuSource for AmdDrmReader {
     }
 
     fn read_gpus(&self) -> GpuSample {
-        let mut errors = Vec::new();
-        let gpus = self.read_amd_gpus(&mut errors);
-        GpuSample {
-            gpus,
-            errors,
-            unsupported: Vec::new(),
-        }
+        let mut sample = GpuSample::default();
+        sample.gpus = self.read_amd_gpus(&mut sample.errors, &mut sample.unsupported);
+        sample
     }
 }
 
@@ -42,7 +41,11 @@ impl AmdDrmReader {
 
     /// Reads AMD GPUs directly from mainline Linux kernel `amdgpu` DRM sysfs + hwmon.
     /// Zero ROCm or external library dependency required.
-    fn read_amd_gpus(&self, errors: &mut Vec<SensorError>) -> Vec<GpuMetrics> {
+    fn read_amd_gpus(
+        &self,
+        errors: &mut Vec<SensorError>,
+        unsupported: &mut Vec<UnsupportedReading>,
+    ) -> Vec<GpuMetrics> {
         let drm_dir = self.sys_root.join("class/drm");
         let Ok(entries) = fs::read_dir(&drm_dir) else {
             return Vec::new();
@@ -105,9 +108,15 @@ impl AmdDrmReader {
                 )
                 .unwrap_or_else(|| format!("AMD GPU ({device_hex})"));
 
-            let uuid = read_trimmed(&dev_dir.join("unique_id"))
-                .filter(|s| !s.is_empty())
-                .or_else(|| pci_bus_id.as_ref().map(|b| format!("amd-{b}")));
+            // Older cards have no such file. A file that cannot be read now, for example
+            // while the driver resets the card, leaves the id open: the monitor then
+            // finds the card by its address, and an invented id would be another card.
+            let id_file = dev_dir.join("unique_id");
+            let uuid = if id_file.exists() {
+                read_trimmed(&id_file).filter(|s| !s.is_empty())
+            } else {
+                pci_bus_id.as_ref().map(|b| format!("amd-{b}"))
+            };
 
             let power_state = match read_trimmed(&dev_dir.join("power/runtime_status")).as_deref() {
                 Some("suspended") => GpuPowerState::Suspended,
@@ -139,30 +148,33 @@ impl AmdDrmReader {
             }
 
             let card_id = format!("card{card_num}");
+            let mut read_u64 = |path: &Path, reading: &str| match path.exists() {
+                false => None,
+                true => match classify(fs::read_to_string(path)) {
+                    Reading::Value(v) => Some(v),
+                    Reading::Unsupported => {
+                        unsupported.push(not_supplied(reading, &card_id));
+                        None
+                    }
+                    Reading::Failed(why) => {
+                        errors.push(SensorError {
+                            component: "amd_drm".into(),
+                            code: "amd_drm_read_error".into(),
+                            device: Some(card_id.clone()),
+                            message: format!("Failed reading {}: {why}", path.display()),
+                        });
+                        None
+                    }
+                },
+            };
 
-            let util_pct = read_u64_with_err(
-                &dev_dir.join("gpu_busy_percent"),
-                "amd_drm",
-                "amd_drm_read_error",
-                &card_id,
-                errors,
-            )
-            .map(|v| (v as f64).clamp(0.0, 100.0));
+            let util_pct = read_u64(&dev_dir.join("gpu_busy_percent"), "gpu.util_pct")
+                .map(|v| (v as f64).clamp(0.0, 100.0));
 
-            let vram_used_bytes = read_u64_with_err(
-                &dev_dir.join("mem_info_vram_used"),
-                "amd_drm",
-                "amd_drm_read_error",
-                &card_id,
-                errors,
-            );
-            let vram_total_bytes = read_u64_with_err(
-                &dev_dir.join("mem_info_vram_total"),
-                "amd_drm",
-                "amd_drm_read_error",
-                &card_id,
-                errors,
-            );
+            let vram_used_bytes =
+                read_u64(&dev_dir.join("mem_info_vram_used"), "gpu.vram_used_bytes");
+            let vram_total_bytes =
+                read_u64(&dev_dir.join("mem_info_vram_total"), "gpu.vram_total_bytes");
             let vram_pct = match (vram_used_bytes, vram_total_bytes) {
                 (Some(used), Some(total)) if total > 0 => {
                     Some(round1(((used as f64) / (total as f64)) * 100.0).clamp(0.0, 100.0))
@@ -170,7 +182,7 @@ impl AmdDrmReader {
                 _ => None,
             };
 
-            let hw = read_amd_hwmon(&dev_dir.join("hwmon"), errors);
+            let hw = read_amd_hwmon(&dev_dir.join("hwmon"), &card_id, errors, unsupported);
 
             gpus.push(GpuMetrics {
                 index: card_num,
@@ -204,7 +216,12 @@ struct AmdHwmonReadings {
     fan_pct: Option<f64>,
 }
 
-fn read_amd_hwmon(hwmon_parent: &Path, errors: &mut Vec<SensorError>) -> AmdHwmonReadings {
+fn read_amd_hwmon(
+    hwmon_parent: &Path,
+    card_id: &str,
+    errors: &mut Vec<SensorError>,
+    unsupported: &mut Vec<UnsupportedReading>,
+) -> AmdHwmonReadings {
     let Ok(entries) = fs::read_dir(hwmon_parent) else {
         return AmdHwmonReadings::default();
     };
@@ -215,7 +232,12 @@ fn read_amd_hwmon(hwmon_parent: &Path, errors: &mut Vec<SensorError>) -> AmdHwmo
     };
 
     let mut temp_sensors: Vec<TempSensorReading> = Vec::new();
-    read_chip_temp_sensors(&hwmon_dir, "amdgpu", &mut temp_sensors, errors);
+    let missing = read_chip_temp_sensors(&hwmon_dir, "amdgpu", &mut temp_sensors, errors);
+    unsupported.extend(
+        missing
+            .iter()
+            .map(|label| not_supplied(&format!("gpu.temp.{label}"), card_id)),
+    );
 
     let mut edge: Option<f64> = None;
     let mut junction: Option<f64> = None;
@@ -258,45 +280,45 @@ fn read_amd_hwmon(hwmon_parent: &Path, errors: &mut Vec<SensorError>) -> AmdHwmo
     }
 }
 
-fn read_u64_with_err(
-    path: &Path,
-    component: &str,
-    code: &str,
-    device: &str,
-    errors: &mut Vec<SensorError>,
-) -> Option<u64> {
-    if !path.exists() {
-        return None;
-    }
-    match fs::read_to_string(path) {
-        Ok(raw) => match raw.trim().parse::<u64>() {
-            Ok(v) => Some(v),
-            Err(e) => {
-                errors.push(SensorError {
-                    component: component.into(),
-                    code: code.into(),
-                    device: Some(device.into()),
-                    message: format!("Failed parsing {}: {e}", path.display()),
-                });
-                None
-            }
-        },
-        Err(e) => {
-            errors.push(SensorError {
-                component: component.into(),
-                code: code.into(),
-                device: Some(device.into()),
-                message: format!("Failed reading {}: {e}", path.display()),
-            });
-            None
-        }
-    }
-}
-
 fn read_u64_opt(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+}
+
+/// Some kernel files exist on every card, and answer like this on the ones without
+/// that sensor.
+pub fn is_not_supplied(e: &io::Error) -> bool {
+    const EINVAL: i32 = 22;
+    const EOPNOTSUPP: i32 = 95;
+    matches!(e.raw_os_error(), Some(EINVAL | EOPNOTSUPP))
+}
+
+fn not_supplied(reading: &str, card_id: &str) -> UnsupportedReading {
+    UnsupportedReading {
+        reading: reading.into(),
+        device: Some(card_id.into()),
+        reason: "The amdgpu driver has no such reading for this card".into(),
+    }
+}
+
+/// What one sysfs file said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    Value(u64),
+    Unsupported,
+    Failed(String),
+}
+
+pub fn classify(raw: io::Result<String>) -> Reading {
+    match raw {
+        Ok(text) => match text.trim().parse() {
+            Ok(v) => Reading::Value(v),
+            Err(e) => Reading::Failed(format!("'{}': {e}", text.trim())),
+        },
+        Err(e) if is_not_supplied(&e) => Reading::Unsupported,
+        Err(e) => Reading::Failed(e.to_string()),
+    }
 }
