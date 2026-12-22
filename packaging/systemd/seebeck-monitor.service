@@ -1,0 +1,29 @@
+[Unit]
+Description=Seebeck Central Hardware Fleet Monitor, Web UI & Telegram Alerter
+Documentation=https://github.com/seebeck-dev/seebeck
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=seebeck
+Group=seebeck
+ExecStart=/usr/bin/seebeck serve --config /etc/seebeck/monitor.toml
+Restart=always
+RestartSec=3
+UMask=0027
+
+# Hardening: monitor can ONLY write to /var/lib/seebeck (SQLite WAL)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/seebeck
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

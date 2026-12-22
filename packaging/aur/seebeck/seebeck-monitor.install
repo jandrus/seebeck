@@ -1,0 +1,5 @@
+post_install() {
+  echo ":: Seebeck Monitor installed."
+  echo ":: Run 'sudo seebeck setup' to create the initial admin account and add nodes,"
+  echo ":: then enable the service with: sudo systemctl enable --now seebeck-monitor.service"
+}

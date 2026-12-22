@@ -1,0 +1,42 @@
+name: seebeck-monitor
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+section: admin
+priority: optional
+maintainer: "James <james@example.com>"
+description: |
+  Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
+  Telegram alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
+homepage: "https://github.com/seebeck-dev/seebeck"
+license: MIT
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: /usr/bin/seebeck
+    file_info:
+      mode: 0755
+  - src: packaging/config/monitor.toml
+    dst: /etc/seebeck/monitor.toml
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/seebeck-monitor.service
+    dst: /usr/lib/systemd/system/seebeck-monitor.service
+    file_info:
+      mode: 0644
+  - src: packaging/sysusers/seebeck-monitor.conf
+    dst: /usr/lib/sysusers.d/seebeck-monitor.conf
+    file_info:
+      mode: 0644
+  - src: packaging/tmpfiles/seebeck.conf
+    dst: /usr/lib/tmpfiles.d/seebeck.conf
+    file_info:
+      mode: 0644
+  - src: skills/seebeck/SKILL.md
+    dst: /usr/share/seebeck/SKILL.md
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/nfpm/postinstall-monitor.sh

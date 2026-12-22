@@ -1,0 +1,5 @@
+post_install() {
+  echo ":: Seebeck Node installed."
+  echo ":: Run 'sudo seebeck-node setup' to configure bind address & check detected hardware,"
+  echo ":: then enable the service with: sudo systemctl enable --now seebeck-node.service"
+}

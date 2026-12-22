@@ -1,0 +1,29 @@
+[Unit]
+Description=Seebeck Read-Only Hardware Telemetry Node (HTTP GET Only)
+Documentation=https://github.com/seebeck-dev/seebeck
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=seebeck-node
+Group=seebeck-node
+SupplementaryGroups=video render
+ExecStart=/usr/bin/seebeck-node serve --config /etc/seebeck/node.toml
+Restart=always
+RestartSec=3
+
+# Defense-in-depth hardening: strictly read-only filesystem & no privilege escalation
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

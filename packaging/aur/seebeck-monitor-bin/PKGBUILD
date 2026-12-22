@@ -1,0 +1,25 @@
+# Maintainer: James <james@example.com>
+pkgname=seebeck-monitor-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram alerter & MCP server (prebuilt)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/seebeck-dev/seebeck"
+license=('MIT')
+depends=('glibc')
+provides=('seebeck-monitor')
+conflicts=('seebeck-monitor')
+backup=('etc/seebeck/monitor.toml')
+source_x86_64=("${url}/releases/download/v${pkgver}/seebeck-monitor-${pkgver}-x86_64-linux-gnu.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/seebeck-monitor-${pkgver}-aarch64-linux-gnu.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 seebeck "${pkgdir}/usr/bin/seebeck"
+  install -Dm644 monitor.toml "${pkgdir}/etc/seebeck/monitor.toml"
+  install -Dm644 seebeck-monitor.service "${pkgdir}/usr/lib/systemd/system/seebeck-monitor.service"
+  install -Dm644 seebeck-monitor.conf "${pkgdir}/usr/lib/sysusers.d/seebeck-monitor.conf"
+  install -Dm644 seebeck.conf "${pkgdir}/usr/lib/tmpfiles.d/seebeck.conf"
+  install -Dm644 SKILL.md "${pkgdir}/usr/share/seebeck/SKILL.md"
+}

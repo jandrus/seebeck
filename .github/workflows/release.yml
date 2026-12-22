@@ -1,0 +1,120 @@
+name: Release & Publish APT Repository
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu.2.31
+            deb_arch: amd64
+            tar_arch: x86_64
+          - target: aarch64-unknown-linux-gnu.2.31
+            deb_arch: arm64
+            tar_arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build embedded Web UI
+        run: cd web && npm ci && npm run typecheck && npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.tar_arch }}-unknown-linux-gnu
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: "0.14.0"
+      - uses: taiki-e/install-action@cargo-zigbuild
+      - uses: goreleaser/nfpm-action@v2
+        with:
+          install-only: true
+      - name: Build glibc 2.31 portable Linux binaries
+        run: cargo zigbuild --release --workspace --target ${{ matrix.target }}
+      - name: Package tarballs and .deb files
+        env:
+          VERSION: ${{ github.ref_name }}
+          ARCH: ${{ matrix.deb_arch }}
+          TAR_ARCH: ${{ matrix.tar_arch }}
+        run: |
+          CLEAN_VER="${VERSION#v}"
+          mkdir -p dist
+          BIN_DIR="target/${TAR_ARCH}-unknown-linux-gnu/release"
+
+          tar -czf "dist/seebeck-node-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
+            -C "${BIN_DIR}" seebeck-node \
+            -C "${GITHUB_WORKSPACE}/packaging/config" node.toml \
+            -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-node.service \
+            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-node.conf
+
+          tar -czf "dist/seebeck-monitor-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
+            -C "${BIN_DIR}" seebeck \
+            -C "${GITHUB_WORKSPACE}/packaging/config" monitor.toml \
+            -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-monitor.service \
+            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-monitor.conf \
+            -C "${GITHUB_WORKSPACE}/packaging/tmpfiles" seebeck.conf \
+            -C "${GITHUB_WORKSPACE}/skills/seebeck" SKILL.md
+
+          VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck-node" \
+            nfpm package -f packaging/nfpm/seebeck-node.yaml -p deb -t dist/
+          VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck" \
+            nfpm package -f packaging/nfpm/seebeck-monitor.yaml -p deb -t dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.deb_arch }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+      - name: Build signed static APT repository (reprepro)
+        if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+        env:
+          GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y reprepro gnupg
+          echo "$GPG_KEY" | gpg --batch --import
+          KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
+          mkdir -p apt-repo/conf
+          cat > apt-repo/conf/distributions <<EOF
+          Origin: Seebeck
+          Label: Seebeck
+          Suite: stable
+          Codename: stable
+          Architectures: amd64 arm64
+          Components: main
+          Description: Official Seebeck Debian/Ubuntu APT repository
+          SignWith: ${KEY_ID}
+          EOF
+          for deb in artifacts/*.deb; do
+            reprepro -b apt-repo includedeb stable "$deb"
+          done
+          gpg --armor --export "$KEY_ID" > apt-repo/seebeck-archive-keyring.asc
+          gpg --export "$KEY_ID" > apt-repo/seebeck-archive-keyring.gpg
+          cp scripts/install.sh apt-repo/install.sh
+      - name: Deploy APT repo to GitHub Pages
+        if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apt-repo

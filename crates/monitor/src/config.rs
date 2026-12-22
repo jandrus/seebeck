@@ -1,0 +1,137 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+pub const DEFAULT_MONITOR_CONFIG_PATH: &str = "/etc/seebeck/monitor.toml";
+pub const DEFAULT_MONITOR_BIND: &str = "0.0.0.0:8080";
+pub const DEFAULT_DB_PATH: &str = "/var/lib/seebeck/monitor.db";
+
+#[derive(Debug, Error)]
+pub enum MonitorConfigError {
+    #[error("failed reading config {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("failed parsing config {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("failed writing config {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid monitor configuration: {0}")]
+    Invalid(String),
+}
+
+/// Bootstrap daemon configuration for `seebeck`.
+/// Dynamic operational settings (Telegram credentials, alarm thresholds, node list,
+/// and user accounts/permissions) live in SQLite so the Web UI and CLI edit them atomically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorConfig {
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    #[serde(default = "default_db_path")]
+    pub db_path: PathBuf,
+    #[serde(default = "default_poll_interval_sec")]
+    pub poll_interval_sec: u64,
+    #[serde(default = "default_poll_timeout_ms")]
+    pub poll_timeout_ms: u64,
+    #[serde(default = "default_raw_retention_days")]
+    pub raw_retention_days: u32,
+    #[serde(default)]
+    pub enable_streamable_mcp: bool,
+}
+
+fn default_bind() -> String {
+    DEFAULT_MONITOR_BIND.to_string()
+}
+
+fn default_db_path() -> PathBuf {
+    PathBuf::from(DEFAULT_DB_PATH)
+}
+
+fn default_poll_interval_sec() -> u64 {
+    10
+}
+
+fn default_poll_timeout_ms() -> u64 {
+    3000
+}
+
+fn default_raw_retention_days() -> u32 {
+    30
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            bind: default_bind(),
+            db_path: default_db_path(),
+            poll_interval_sec: default_poll_interval_sec(),
+            poll_timeout_ms: default_poll_timeout_ms(),
+            raw_retention_days: default_raw_retention_days(),
+            enable_streamable_mcp: false,
+        }
+    }
+}
+
+impl MonitorConfig {
+    pub fn load_or_default(path: &Path) -> Result<Self, MonitorConfigError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|source| MonitorConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let cfg: Self = toml::from_str(&raw).map_err(|source| MonitorConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), MonitorConfigError> {
+        if self.bind.trim().is_empty() {
+            return Err(MonitorConfigError::Invalid("bind cannot be empty".into()));
+        }
+        if self.poll_interval_sec == 0 || self.poll_interval_sec > 3600 {
+            return Err(MonitorConfigError::Invalid(
+                "poll_interval_sec must be between 1 and 3600".into(),
+            ));
+        }
+        if self.poll_timeout_ms < 200 || self.poll_timeout_ms > 60_000 {
+            return Err(MonitorConfigError::Invalid(
+                "poll_timeout_ms must be between 200 and 60000".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), MonitorConfigError> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| MonitorConfigError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        }
+        let body = format!(
+            "# Seebeck Central Monitor Bootstrap Configuration\n\
+             # Nodes, alarm thresholds, Telegram credentials, and user accounts/permissions\n\
+             # are stored in SQLite and editable from the Web UI or `seebeck setup`.\n\n\
+             {}",
+            toml::to_string_pretty(self).expect("MonitorConfig serialization cannot fail")
+        );
+        std::fs::write(path, body).map_err(|source| MonitorConfigError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(())
+    }
+}

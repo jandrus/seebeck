@@ -1,0 +1,11 @@
+/target
+/web/node_modules
+/web/dist
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pkg.tar.*
+# makepkg build directories only: a bare src/ would ignore all source code
+/packaging/aur/*/pkg/
+/packaging/aur/*/src/

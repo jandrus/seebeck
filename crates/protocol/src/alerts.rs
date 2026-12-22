@@ -1,0 +1,99 @@
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSeverity {
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertState {
+    Firing,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertConditionKind {
+    CpuTemp,
+    GpuTemp,
+    GpuHotspotTemp,
+    CpuUsage,
+    MemoryUsage,
+    GpuUsageHigh,
+    GpuUsageIdle,
+    GpuVramUsage,
+    HostOffline,
+    SensorError,
+    HardwareDropped,
+    StaleTelemetry,
+}
+
+impl AlertConditionKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::CpuTemp => "cpu_temp",
+            Self::GpuTemp => "gpu_temp",
+            Self::GpuHotspotTemp => "gpu_hotspot_temp",
+            Self::CpuUsage => "cpu_usage",
+            Self::MemoryUsage => "memory_usage",
+            Self::GpuUsageHigh => "gpu_usage_high",
+            Self::GpuUsageIdle => "gpu_usage_idle",
+            Self::GpuVramUsage => "gpu_vram_usage",
+            Self::HostOffline => "host_offline",
+            Self::SensorError => "sensor_error",
+            Self::HardwareDropped => "hardware_dropped",
+            Self::StaleTelemetry => "stale_telemetry",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlertEvent {
+    pub id: i64,
+    pub fingerprint: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    pub kind: AlertConditionKind,
+    pub severity: AlertSeverity,
+    pub state: AlertState,
+    pub metric: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    pub message: String,
+    pub started_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub silenced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SilenceRecord {
+    pub id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AlertConditionKind>,
+    pub reason: String,
+    pub created_by: String,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CreateSilenceRequest {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub kind: Option<AlertConditionKind>,
+    pub reason: String,
+    pub duration_minutes: u32,
+}

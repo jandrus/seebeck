@@ -1,0 +1,34 @@
+name: seebeck-node
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+section: admin
+priority: optional
+maintainer: "James <james@example.com>"
+description: |
+  Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
+  Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
+homepage: "https://github.com/seebeck-dev/seebeck"
+license: MIT
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: /usr/bin/seebeck-node
+    file_info:
+      mode: 0755
+  - src: packaging/config/node.toml
+    dst: /etc/seebeck/node.toml
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/seebeck-node.service
+    dst: /usr/lib/systemd/system/seebeck-node.service
+    file_info:
+      mode: 0644
+  - src: packaging/sysusers/seebeck-node.conf
+    dst: /usr/lib/sysusers.d/seebeck-node.conf
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/nfpm/postinstall-node.sh

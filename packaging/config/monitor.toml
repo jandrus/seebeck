@@ -1,0 +1,10 @@
+# Seebeck Central Monitor Bootstrap Configuration
+# Monitored nodes, alarm thresholds, Telegram credentials, and user accounts/permissions
+# are stored in SQLite and editable from the Web UI or `seebeck setup`.
+
+bind = "0.0.0.0:8080"
+db_path = "/var/lib/seebeck/monitor.db"
+poll_interval_sec = 10
+poll_timeout_ms = 3000
+raw_retention_days = 30
+enable_streamable_mcp = false
