@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use seebeck_protocol::{
     AlarmPolicy, AlertConditionKind as Kind, AlertSeverity, GpuMetrics, GpuPowerState,
-    NodeSnapshot, ThresholdPair,
+    NodeSnapshot, SensorError, ThresholdPair,
 };
 
 use crate::storage::nodes::{NodeRuntime, gpu_id};
@@ -70,9 +70,11 @@ pub struct HostContext<'a> {
 /// Whether polls have failed often or long enough to call the host offline.
 pub fn is_offline(node: &NodeRuntime, policy: &AlarmPolicy, now: DateTime<Utc>) -> bool {
     let failing_sec = node.first_failure_at.map_or(0, |t| (now - t).num_seconds());
+    // A single failed poll does not show how long the host has been away.
+    let failing_for_long =
+        node.consecutive_failures > 1 && failing_sec >= policy.offline_after_sec as i64;
     node.consecutive_failures > 0
-        && (node.consecutive_failures >= policy.offline_after_failures
-            || failing_sec >= policy.offline_after_sec as i64)
+        && (node.consecutive_failures >= policy.offline_after_failures || failing_for_long)
 }
 
 /// Age at which this host's readings no longer describe it. Never shorter than a few
@@ -112,6 +114,10 @@ pub fn is_enabled(kind: Kind, p: &AlarmPolicy) -> bool {
 pub fn evaluate(ctx: &HostContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     match ctx.outcome {
+        // An offline host stays offline until a poll succeeds.
+        PollOutcome::NotPolled if is_offline(ctx.node, ctx.policy, ctx.now) => {
+            check_offline(ctx, &mut out);
+        }
         PollOutcome::NotPolled => return out,
         PollOutcome::Failed => check_offline(ctx, &mut out),
         PollOutcome::SameSample => {
@@ -462,15 +468,25 @@ pub const SENSOR_ERROR_KEY: &str = "sensor_error:";
 
 fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>) {
     let host = &ctx.node.config.name;
+    // One device may fail in several ways with the same code. That is one problem.
+    let mut errors: Vec<(String, &SensorError, String)> = Vec::new();
     for err in &snap.sensor_errors {
         // Version 0.1.0 nodes report a machine without a CPU sensor this way.
         if err.code == "missing_cpu_temp_sensor" {
             continue;
         }
         let device = err.device.as_ref().unwrap_or(&err.component);
+        let key = format!("{SENSOR_ERROR_KEY}{}:{device}", err.code);
+        match errors.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, _, messages)) if messages.contains(&err.message) => {}
+            Some((_, _, messages)) => *messages = format!("{messages}; {}", err.message),
+            None => errors.push((key, err, err.message.clone())),
+        }
+    }
+    for (key, err, messages) in errors {
         out.push(
             condition(
-                format!("{SENSOR_ERROR_KEY}{}:{device}", err.code),
+                key,
                 Kind::SensorError,
                 &format!("sensor_error.{}", err.code),
                 if err.code == "nvml_init_failed" {
@@ -479,12 +495,9 @@ fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Findi
                     AlertSeverity::Warning
                 },
                 ctx.policy.sensor_error_for_sec,
-                Some(format!(
-                    "Sensor error on {host} [{}]: {}",
-                    err.code, err.message
-                )),
+                Some(format!("Sensor error on {host} [{}]: {messages}", err.code)),
             )
-            .on(device),
+            .on(err.device.as_ref().unwrap_or(&err.component)),
         );
     }
 }

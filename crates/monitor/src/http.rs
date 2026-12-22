@@ -18,6 +18,8 @@ use serde::Deserialize;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use tracing::error;
 
 use crate::auth::{
@@ -26,7 +28,7 @@ use crate::auth::{
 };
 use crate::core::MonitorCore;
 use crate::fleet::{GpuChoice, ReadScope};
-use crate::mcp::{MCP_PROTOCOL_VERSION, McpServer};
+use crate::mcp::{MCP_KNOWN_VERSIONS, MCP_PROTOCOL_VERSION, McpServer};
 use crate::openapi::openapi_document;
 use crate::storage::StorageError;
 
@@ -38,6 +40,8 @@ struct WebAssets;
 pub struct MonitorHttpState {
     pub core: Arc<MonitorCore>,
     pub throttle: Arc<LoginThrottle>,
+    /// One long query at a time. They would only wait for each other in the database.
+    slow: Arc<Semaphore>,
 }
 
 impl MonitorHttpState {
@@ -45,9 +49,44 @@ impl MonitorHttpState {
         Self {
             core,
             throttle: Arc::default(),
+            slow: Arc::new(Semaphore::new(1)),
         }
     }
+
+    /// Runs a query that may take long away from the threads that poll and answer. A
+    /// caller that gives up while waiting for its turn costs nothing.
+    async fn slow<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let turn = Arc::clone(&self.slow).acquire_owned();
+        let Ok(Ok(turn)) = tokio::time::timeout(SLOW_QUERY_WAIT, turn).await else {
+            return Err(ApiError {
+                retry_after: Some(SLOW_QUERY_WAIT.as_secs()),
+                ..ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "busy",
+                    "Too many history queries are waiting. Try again later",
+                )
+            });
+        };
+        let done = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            work()
+        });
+        done.await.map_err(|e| {
+            error!("a query ended unexpectedly: {e}");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "The query ended unexpectedly",
+            )
+        })
+    }
 }
+
+/// How long a slow query may wait for its turn.
+const SLOW_QUERY_WAIT: Duration = Duration::from_secs(10);
 
 /// Marks requests from the local Unix socket. The socket's file permissions decide who
 /// may connect, so these callers do not sign in. They can only read.
@@ -287,9 +326,9 @@ async fn post_bootstrap_admin(
     ClientAddr(addr): ClientAddr,
     Body(req): Body<BootstrapAdminRequest>,
 ) -> Result<Response, ApiError> {
-    begin_attempt(&state, addr)?;
+    begin_attempt(&state, addr, SETUP_CODE)?;
     let (user, token) = state.core.bootstrap_admin(&req).await?;
-    state.throttle.succeeded(addr);
+    state.throttle.succeeded(addr, SETUP_CODE);
     Ok((
         StatusCode::CREATED,
         [(header::SET_COOKIE, session_cookie(&token))],
@@ -303,11 +342,11 @@ async fn post_login(
     ClientAddr(addr): ClientAddr,
     Body(req): Body<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    begin_attempt(&state, addr)?;
+    begin_attempt(&state, addr, &req.username)?;
     let Some((user, token)) = state.core.login(&req.username, &req.password).await? else {
         return Err(ApiError::unauthorized("Invalid username or password"));
     };
-    state.throttle.succeeded(addr);
+    state.throttle.succeeded(addr, &req.username);
     Ok(([(header::SET_COOKIE, session_cookie(&token))], Json(user)).into_response())
 }
 
@@ -317,7 +356,7 @@ async fn post_password(
     caller: SignedIn,
     Body(req): Body<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
-    begin_attempt(&state, addr)?;
+    begin_attempt(&state, addr, &caller.user.username)?;
     let changed = state
         .core
         .change_own_password(&caller.user, &req, &caller.session)
@@ -325,14 +364,17 @@ async fn post_password(
     if !changed {
         return Err(ApiError::forbidden("The current password is wrong"));
     }
-    state.throttle.succeeded(addr);
+    state.throttle.succeeded(addr, &caller.user.username);
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn begin_attempt(state: &MonitorHttpState, addr: IpAddr) -> Result<(), ApiError> {
+/// Stands for the account in attempts to guess the setup code. Not a possible name.
+const SETUP_CODE: &str = "";
+
+fn begin_attempt(state: &MonitorHttpState, addr: IpAddr, account: &str) -> Result<(), ApiError> {
     state
         .throttle
-        .begin(addr, state.core.clock.instant())
+        .begin(addr, account, state.core.clock.instant())
         .map_err(|wait| {
             let secs = wait.as_secs() + 1;
             ApiError {
@@ -412,16 +454,20 @@ async fn get_host_history(
     AxumPath(host): AxumPath<String>,
     Query(q): Query<HistoryQuery>,
 ) -> Result<Json<MetricHistoryResponse>, ApiError> {
-    Ok(Json(state.core.query_history(
-        &host,
-        &q.metric,
-        GpuChoice {
-            index: q.gpu_index,
-            id: q.gpu_id.as_deref(),
-        },
-        q.window.as_deref().unwrap_or("1h"),
-        q.points.unwrap_or(120),
-    )?))
+    let core = Arc::clone(&state.core);
+    let work = move || {
+        core.query_history(
+            &host,
+            &q.metric,
+            GpuChoice {
+                index: q.gpu_index,
+                id: q.gpu_id.as_deref(),
+            },
+            q.window.as_deref().unwrap_or("1h"),
+            q.points.unwrap_or(120),
+        )
+    };
+    Ok(Json(state.slow(work).await??))
 }
 
 #[derive(Deserialize)]
@@ -473,9 +519,12 @@ async fn get_alerts(
 
 async fn get_silences(
     State(state): State<MonitorHttpState>,
-    _: Viewer,
+    Viewer(scope): Viewer,
 ) -> Result<Json<SilenceList>, ApiError> {
-    let silences = state.core.list_silences()?;
+    let mut silences = state.core.list_silences()?;
+    if !scope.account_names {
+        silences.iter_mut().for_each(|s| s.created_by.clear());
+    }
     Ok(Json(SilenceList { silences }))
 }
 
@@ -736,11 +785,19 @@ async fn post_mcp(
             "MCP requests from this web origin are not allowed",
         ));
     }
-    let version = (
-        HeaderName::from_static("mcp-protocol-version"),
-        HeaderValue::from_static(MCP_PROTOCOL_VERSION),
-    );
-    Ok(match McpServer::new(state.core, scope).handle(&body) {
+    const VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
+    if let Some(asked) = headers.get(VERSION)
+        && !MCP_KNOWN_VERSIONS.iter().any(|v| asked == v)
+    {
+        return Err(ApiError::bad_request(format!(
+            "unsupported MCP-Protocol-Version; this server knows {}",
+            MCP_KNOWN_VERSIONS.join(", ")
+        )));
+    }
+    let version = (VERSION, HeaderValue::from_static(MCP_PROTOCOL_VERSION));
+    let server = McpServer::new(Arc::clone(&state.core), scope);
+    let answer = state.slow(move || server.handle(&body)).await?;
+    Ok(match answer {
         Some(answer) => ([version], Json(answer)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     })

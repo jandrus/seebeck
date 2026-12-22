@@ -22,6 +22,8 @@ use crate::storage::nodes::NodeRuntime;
 pub struct ReadScope {
     pub node_urls: bool,
     pub alarm_policy: bool,
+    /// Who made a silence. Anonymous visitors must not collect names to sign in with.
+    pub account_names: bool,
 }
 
 impl ReadScope {
@@ -29,6 +31,7 @@ impl ReadScope {
     pub const LOCAL: Self = Self {
         node_urls: true,
         alarm_policy: true,
+        account_names: true,
     };
 
     pub fn of(user: Option<&UserView>) -> Self {
@@ -36,6 +39,7 @@ impl ReadScope {
         Self {
             node_urls: may(Permission::ManageNodes),
             alarm_policy: may(Permission::ManageAlarms),
+            account_names: user.is_some(),
         }
     }
 }

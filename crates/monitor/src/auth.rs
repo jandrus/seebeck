@@ -177,14 +177,17 @@ pub fn extract_session_cookie(cookie_header: Option<&str>) -> Option<String> {
 /// Slows down password guessing from one address.
 ///
 /// An attempt counts as failed when it starts and is forgiven when it succeeds, so
-/// many parallel guesses cannot all slip in before the first one fails.
+/// many parallel guesses cannot all slip in before the first one fails. Success
+/// forgives only the attempts at the same account: otherwise anyone with an account
+/// could sign in now and then to keep guessing at another.
 #[derive(Default)]
 pub struct LoginThrottle {
     attempts: Mutex<HashMap<IpAddr, Attempts>>,
 }
 
 struct Attempts {
-    failed: u32,
+    /// Failed attempts per account name.
+    failed: HashMap<String, u32>,
     last: Instant,
 }
 
@@ -195,30 +198,36 @@ impl LoginThrottle {
     const FORGET_AFTER: Duration = Duration::from_secs(900);
 
     /// Starts an attempt, or returns how long the caller must wait.
-    pub fn begin(&self, addr: IpAddr, now: Instant) -> Result<(), Duration> {
+    pub fn begin(&self, addr: IpAddr, account: &str, now: Instant) -> Result<(), Duration> {
         let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         attempts.retain(|_, a| now.saturating_duration_since(a.last) < Self::FORGET_AFTER);
         let entry = attempts.entry(addr).or_insert(Attempts {
-            failed: 0,
+            failed: HashMap::new(),
             last: now,
         });
-        if entry.failed >= Self::FREE_ATTEMPTS {
-            let doublings = (entry.failed - Self::FREE_ATTEMPTS).min(8);
+        let failed: u32 = entry.failed.values().sum();
+        if failed >= Self::FREE_ATTEMPTS {
+            let doublings = (failed - Self::FREE_ATTEMPTS).min(8);
             let wait = Duration::from_secs(5 << doublings).min(Self::MAX_WAIT);
             let left = wait.saturating_sub(now.saturating_duration_since(entry.last));
             if !left.is_zero() {
                 return Err(left);
             }
         }
-        entry.failed += 1;
+        *entry.failed.entry(account_key(account)).or_default() += 1;
         entry.last = now;
         Ok(())
     }
 
-    pub fn succeeded(&self, addr: IpAddr) {
-        self.attempts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&addr);
+    pub fn succeeded(&self, addr: IpAddr, account: &str) {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = attempts.get_mut(&addr) {
+            entry.failed.remove(&account_key(account));
+        }
     }
+}
+
+/// Names that lead to the same account count together. Cut, as callers choose them.
+fn account_key(name: &str) -> String {
+    name.trim().to_lowercase().chars().take(64).collect()
 }

@@ -78,6 +78,101 @@ fn a_backup_that_was_interrupted_is_made_again() {
     assert_eq!(nodes, 2);
 }
 
+/// The same, after `change`.
+fn changed_v1_database(change: &str) -> (tempfile::TempDir, PathBuf) {
+    let (dir, path) = v1_database();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(change).unwrap();
+    (dir, path)
+}
+
+#[tokio::test]
+async fn v1_alerts_about_missing_hardware_end_when_it_is_back() {
+    let at = "2026-12-20T10:00:00+00:00";
+    let alert = |id: u32, key: &str, message: &str| {
+        format!(
+            "INSERT INTO alerts VALUES ({id},'rig-01::{key}','rig-01',NULL,'hardware_dropped',
+             'critical','firing','m',1,2,'{message}','{at}','{at}',NULL,NULL,0);"
+        )
+    };
+    let (_dir, path) = changed_v1_database(&format!(
+        "DELETE FROM silences; DELETE FROM alerts; {} {}",
+        alert(10, "hardware_drop:gpu_count", "1 of 2 GPUs"),
+        alert(11, "hardware_drop:cpu_temp", "no sensor")
+    ));
+    let b = Bench::on(Storage::open(&path).unwrap());
+    let mut healthy = snapshot("rig-01", b.core.now());
+    healthy.cpu.temp_c = Some(41.0);
+    healthy.gpus[0].uuid = Some("GPU-aaaa".into());
+    healthy.gpus[1].uuid = Some("GPU-bbbb".into());
+    let url = "http://10.0.1.11:9110".to_string();
+    b.nodes.answers.lock().unwrap().insert(url, Ok(healthy));
+    b.poll().await;
+    assert_eq!(b.firing(), []);
+}
+
+#[test]
+fn a_gpu_replaced_under_v1_is_not_missing_after_the_upgrade() {
+    let known = |change: &str| {
+        let (_dir, path) = changed_v1_database(change);
+        let nodes = Storage::open(&path).unwrap().list_nodes().unwrap();
+        nodes[0].baseline_gpus.len()
+    };
+    // Version 1 kept the ids of every card it ever saw, and compared only the number.
+    let ids = r#"UPDATE nodes SET baseline_gpu_uuids_json =
+                 '["GPU-old","GPU-aaaa","GPU-bbbb"]' WHERE id = 1;"#;
+    assert_eq!(known(ids), 2);
+    let missing = format!("{ids} UPDATE nodes SET baseline_gpu_count = 3 WHERE id = 1;");
+    assert_eq!(known(&missing), 3);
+}
+
+#[test]
+fn an_upgrade_removes_addresses_that_should_not_be_shown() {
+    let at = "2026-12-20T10:00:00+00:00";
+    let (_dir, path) = changed_v1_database(&format!(
+        "UPDATE nodes SET last_error = 'error for url (http://10.0.1.11:9110/api)';
+         INSERT INTO alerts VALUES (10,'rig-01::host_offline','rig-01',NULL,'host_offline',
+            'critical','resolved','m',0,1,'offline: error for url (http://10.0.1.11:9110/api)',
+            '{at}','{at}','{at}',NULL,0);
+         UPDATE kv_settings SET value =
+            json_set(value, '$.dashboard_url', 'http://0.0.0.0:8080') WHERE key = 'telegram_meta';"
+    ));
+    let storage = Storage::open(&path).unwrap();
+    let past = storage.list_alerts(None, None, 100).unwrap();
+    let offline = past.iter().find(|a| a.id == 10).unwrap();
+    assert_eq!(offline.message, "Host rig-01 is offline");
+    assert_eq!(storage.list_nodes().unwrap()[0].last_error, None);
+    // A link nobody can open. Setup fills in a better one.
+    assert_eq!(storage.get_telegram_runtime().unwrap().dashboard_url, "");
+}
+
+#[test]
+fn history_can_be_read_while_the_database_is_busy() {
+    let (_dir, path) = v1_database();
+    let storage = std::sync::Arc::new(Storage::open(&path).unwrap());
+    let (busy, wait_busy) = std::sync::mpsc::channel();
+    let (done, wait_done) = std::sync::mpsc::channel::<()>();
+    let writer = {
+        let storage = storage.clone();
+        std::thread::spawn(move || {
+            storage
+                .transaction(|_| {
+                    busy.send(()).unwrap();
+                    let _ = wait_done.recv_timeout(std::time::Duration::from_secs(5));
+                    Ok(())
+                })
+                .unwrap();
+        })
+    };
+    wait_busy.recv().unwrap();
+    let started = std::time::Instant::now();
+    let series = storage.query_series(1, "cpu_temp_c", None, 0, 60).unwrap();
+    assert_eq!(series.samples, 2);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    drop(done);
+    writer.join().unwrap();
+}
+
 #[test]
 fn a_v1_override_keeps_only_what_differs() {
     let (_dir, path) = v1_database();

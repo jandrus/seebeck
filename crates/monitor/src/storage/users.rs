@@ -75,7 +75,11 @@ impl Storage {
             let role = change.role.unwrap_or(existing.role);
             let permissions = match role {
                 UserRole::Admin => UserPermissions::admin_all(),
-                UserRole::Viewer => change.permissions.unwrap_or(existing.permissions),
+                UserRole::Viewer => change.permissions.unwrap_or(match existing.role {
+                    // An admin has every permission, which must not outlive the role.
+                    UserRole::Admin => UserPermissions::viewer_default(),
+                    UserRole::Viewer => existing.permissions,
+                }),
             };
             actor.may_assign(role, &permissions)?;
             if existing.role == UserRole::Admin && role != UserRole::Admin {

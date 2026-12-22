@@ -231,3 +231,20 @@ fn every_wire_schema_compiles() {
         jsonschema::draft202012::new(&schema).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
+
+#[tokio::test]
+async fn an_unknown_mcp_version_is_refused() {
+    let web = Web::new(&Bench::new());
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    for (version, expected) in [
+        ("2025-06-18", StatusCode::OK),
+        ("2025-03-26", StatusCode::OK),
+        ("1999-01-01", StatusCode::BAD_REQUEST),
+    ] {
+        let headers = [("mcp-protocol-version", version)];
+        let answer = web
+            .send(Method::POST, "/mcp", Some(ping.clone()), &headers)
+            .await;
+        assert_eq!(answer.status, expected, "{version}: {}", answer.text);
+    }
+}

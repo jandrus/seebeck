@@ -467,13 +467,16 @@ fn the_wait_grows_and_counts_attempts_that_have_not_finished() {
     let now = Instant::now();
     let (a, other): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
     for _ in 0..LoginThrottle::FREE_ATTEMPTS {
-        throttle.begin(a, now).unwrap();
+        throttle.begin(a, "x", now).unwrap();
     }
-    let first = throttle.begin(a, now).unwrap_err();
-    assert_eq!(throttle.begin(other, now), Ok(()));
-    throttle.begin(a, now + first).unwrap();
-    assert!(throttle.begin(a, now + first).unwrap_err() > first);
-    assert_eq!(throttle.begin(a, now + Duration::from_secs(3600)), Ok(()));
+    let first = throttle.begin(a, "x", now).unwrap_err();
+    assert_eq!(throttle.begin(other, "x", now), Ok(()));
+    throttle.begin(a, "x", now + first).unwrap();
+    assert!(throttle.begin(a, "x", now + first).unwrap_err() > first);
+    assert_eq!(
+        throttle.begin(a, "x", now + Duration::from_secs(3600)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -564,4 +567,55 @@ async fn health_answers_503_when_polling_has_stopped() {
     let answer = web.get("/api/v1/health").await;
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.json()["problems"][0]["code"], "polling_stopped");
+}
+
+#[tokio::test]
+async fn signing_in_does_not_forgive_guesses_at_another_account() {
+    let b = Bench::new();
+    add_user(&b, "boss", UserRole::Admin, &[]).await;
+    add_user(&b, "alice", UserRole::Viewer, &[]).await;
+    let web = Web::new(&b);
+    let mut guesses = 0;
+    for _ in 0..5 {
+        for _ in 0..4 {
+            let body = json!({ "username": " Boss", "password": "a wrong guess" });
+            let answer = web.post("/api/v1/auth/login", body).await;
+            guesses += usize::from(answer.status == StatusCode::UNAUTHORIZED);
+        }
+        let body = json!({ "username": "alice", "password": PASSWORD });
+        web.post("/api/v1/auth/login", body).await;
+    }
+    assert!(
+        guesses <= LoginThrottle::FREE_ATTEMPTS as usize,
+        "{guesses}"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_made_a_viewer_can_no_longer_manage_anything() {
+    let b = Bench::new();
+    let boss = signed_in(&b, "boss", UserRole::Admin, &[]).await;
+    let id = add_user(&b, "carol", UserRole::Admin, &[]).await;
+    // What the web UI sends.
+    let path = format!("/api/v1/users/{id}");
+    let answer = boss.put(&path, json!({ "role": "viewer" })).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    let expected = serde_json::to_value(UserPermissions::viewer_default()).unwrap();
+    assert_eq!(answer.json()["permissions"], expected);
+}
+
+#[tokio::test]
+async fn account_names_are_not_shown_to_anonymous_visitors() {
+    let b = Bench::new();
+    let boss = signed_in(&b, "boss", UserRole::Admin, &[]).await;
+    let silence = json!({ "duration_minutes": 60, "reason": "maintenance" });
+    let made = boss.post("/api/v1/silences", silence).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.text);
+    let seen = boss.get("/api/v1/silences").await.text;
+    assert!(seen.contains("boss"), "{seen}");
+    let seen = boss.anonymous().get("/api/v1/silences").await.text;
+    assert!(
+        seen.contains("maintenance") && !seen.contains("boss"),
+        "{seen}"
+    );
 }

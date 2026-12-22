@@ -221,7 +221,11 @@ impl MonitorCore {
         if result.queued > 0 {
             self.deliver_soon.notify_one();
         }
-        match write_error {
+        let failed = result.failed.map(|(host, e)| {
+            warn!(%host, "could not update the alerts of this host: {e}");
+            e
+        });
+        match write_error.or(failed) {
             Some(e) => Err(e),
             None => Ok(result.transitions),
         }

@@ -262,13 +262,28 @@ fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
                 a.started_at, a.last_seen_at, a.resolved_at,
                 CASE a.state WHEN 'resolved' THEN 'recovered' END, a.silenced,
                 CASE WHEN a.last_notified_at IS NOT NULL THEN a.severity END, a.last_notified_at
-         FROM v1_alerts a JOIN nodes n ON n.name = a.host;",
+         FROM v1_alerts a JOIN nodes n ON n.name = a.host;
+
+         -- Version 1 put the address of the node in these, which not everyone may see.
+         UPDATE nodes SET last_error = NULL;
+         UPDATE alerts SET message = 'Host ' ||
+                (SELECT name FROM nodes WHERE id = alerts.node_id) || ' is offline'
+         WHERE kind = 'host_offline';
+
+         -- GPUs are now watched one by one. A card that is really missing gets its own alert.
+         UPDATE alerts SET state = 'resolved', resolved_at = last_seen_at,
+                           resolution = 'rule_disabled'
+         WHERE state = 'firing' AND fingerprint = node_id || ':hardware_drop:gpu_count';
+         UPDATE alerts SET fingerprint = node_id || ':cpu_temp:missing'
+         WHERE fingerprint = node_id || ':hardware_drop:cpu_temp';",
     )?;
 
     let mut gpu_ids: Vec<(i64, HashMap<u32, String>)> = Vec::new();
     {
-        let mut stmt =
-            tx.prepare("SELECT id, latest_snapshot_json, baseline_gpu_uuids_json FROM v1_nodes")?;
+        let mut stmt = tx.prepare(
+            "SELECT id, latest_snapshot_json, baseline_gpu_uuids_json, baseline_gpu_count
+             FROM v1_nodes",
+        )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             let id: i64 = r.get(0)?;
@@ -280,6 +295,14 @@ fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
             let gpus = snapshot.map(|s| s.gpus).unwrap_or_default();
 
             let mut baseline: Vec<BaselineGpu> = gpus.iter().map(BaselineGpu::from).collect();
+            // Version 1 kept the id of every card it ever saw, also of replaced ones, and
+            // compared only their number. If the number is right, nothing is missing.
+            let expected = r.get::<_, Option<usize>>(3)?.unwrap_or(0);
+            let known = if gpus.len() < expected {
+                known
+            } else {
+                Vec::new()
+            };
             for id in known {
                 if !baseline.iter().any(|b| b.id == id) {
                     baseline.push(BaselineGpu {
@@ -314,6 +337,17 @@ fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
                 params![new, old, gpu_id, node_id],
             )?;
         }
+    }
+
+    if let Some(meta) = super::get_kv(tx, "telegram_meta")?
+        && let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(&meta)
+        && meta["dashboard_url"]
+            .as_str()
+            .is_some_and(|u| u.contains("://0.0.0.0") || u.contains("://[::]"))
+    {
+        // Setup used to save the listen address, which no browser can open.
+        meta["dashboard_url"] = "".into();
+        super::set_kv(tx, "telegram_meta", &meta.to_string())?;
     }
 
     upgrade_v1_overrides(tx)?;

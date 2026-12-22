@@ -195,3 +195,68 @@ async fn the_telegram_api_error_and_its_wait_are_understood() {
     assert!(e.message.contains("Too Many Requests"));
     assert!(!e.message.contains("SUPER_SECRET"), "{}", e.message);
 }
+
+fn failing() -> Option<SendError> {
+    Some(SendError {
+        message: "timed out".into(),
+        retry_after: None,
+    })
+}
+
+#[tokio::test]
+async fn an_alarm_that_ended_while_telegram_was_off_is_not_sent_later() {
+    let b = hot_bench().await;
+    *b.notifier.failure.lock().unwrap() = failing();
+    b.deliver().await;
+    b.enable_telegram(false);
+    b.run("rig-01", 3600, |_| {}).await;
+    assert_eq!(b.firing(), []);
+    *b.notifier.failure.lock().unwrap() = None;
+    b.enable_telegram(true);
+    assert_eq!(b.deliver().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_alarm_that_came_and_went_during_an_outage_is_told_with_its_end() {
+    let b = hot_bench().await;
+    *b.notifier.failure.lock().unwrap() = failing();
+    b.deliver().await;
+    b.run("rig-01", 60, |_| {}).await;
+    *b.notifier.failure.lock().unwrap() = None;
+    b.clock.advance(900);
+    let sent = b.deliver().await.join("\n");
+    assert!(
+        sent.contains("CRITICAL") && sent.contains("RESOLVED"),
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn a_silence_also_holds_back_what_is_already_queued() {
+    let b = hot_bench().await;
+    let silence = CreateSilenceRequest {
+        host: Some("rig-01".into()),
+        kind: None,
+        duration_minutes: 60,
+        reason: "maintenance".into(),
+    };
+    b.core.create_silence(&silence, "james").unwrap();
+    assert_eq!(b.deliver().await, Vec::<String>::new());
+    // Still wrong when the silence ends, so it is news then.
+    b.run("rig-01", 3700, hot).await;
+    assert_eq!(b.deliver().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_alarm_whose_message_was_too_old_is_announced_again() {
+    let b = hot_bench().await;
+    b.policy(|p| p.renotify_interval_min = 0);
+    *b.notifier.failure.lock().unwrap() = failing();
+    b.deliver().await;
+    b.clock.advance(49 * 3600);
+    b.deliver().await;
+    *b.notifier.failure.lock().unwrap() = None;
+    b.run("rig-01", 10, hot).await;
+    b.clock.advance(3600);
+    assert_eq!(b.deliver().await.len(), 1);
+}

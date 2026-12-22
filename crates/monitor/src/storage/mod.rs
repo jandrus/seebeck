@@ -8,7 +8,7 @@ mod schema;
 pub mod users;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, StoredPolicy, TelegramSettingsUpdate, TelegramSettingsView,
     redact_secret_hint,
@@ -67,6 +67,10 @@ impl TelegramRuntimeConfig {
 
 pub struct Storage {
     path: PathBuf,
+    /// For history, which can take long and must not hold up polling. `None` for a
+    /// database in memory. Declared first so that it closes first: the last connection
+    /// to close tidies up the -wal file, which a read-only one cannot.
+    reader: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
 }
 
@@ -104,8 +108,14 @@ impl Storage {
         )?;
         conn.execute("DROP TABLE write_check", [])?;
         schema::migrate(&mut conn, Some(path))?;
+        let reader = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        reader.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(Self {
             path: path.to_path_buf(),
+            reader: Some(Mutex::new(reader)),
             conn: Mutex::new(conn),
         })
     }
@@ -117,12 +127,22 @@ impl Storage {
         schema::migrate(&mut conn, None)?;
         Ok(Self {
             path: PathBuf::from(":memory:"),
+            reader: None,
             conn: Mutex::new(conn),
         })
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connection for reading history.
+    fn reader(&self) -> MutexGuard<'_, Connection> {
+        self.reader
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Runs `f` in one transaction. An error undoes everything `f` wrote.

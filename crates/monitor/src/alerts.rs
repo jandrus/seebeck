@@ -14,7 +14,7 @@ use crate::storage::alerts::{
     self as store, ActiveSilence, AlertDetails, FiringAlert, NotificationKind,
 };
 use crate::storage::nodes::NodeRuntime;
-use crate::storage::{Result, Storage};
+use crate::storage::{Result, Storage, StorageError};
 
 /// A change to an incident in this cycle.
 #[derive(Debug, Clone)]
@@ -42,6 +42,9 @@ pub struct Cycle<'a> {
 pub struct CycleResult {
     pub transitions: Vec<AlertTransition>,
     pub queued: usize,
+    /// The first host whose alerts could not be updated, with the reason. The changes
+    /// of all other hosts are kept.
+    pub failed: Option<(String, StorageError)>,
 }
 
 /// How long a condition has held, from fresh readings only.
@@ -83,7 +86,9 @@ fn run(
     let mut live_timers: HashSet<String> = HashSet::new();
     for node in cycle.nodes {
         let incidents = open.remove(&node.config.id).unwrap_or_default();
-        HostRun {
+        let before = (result.transitions.len(), result.queued);
+        tx.execute_batch("SAVEPOINT one_host")?;
+        let done = HostRun {
             tx,
             cycle,
             silences: &silences,
@@ -93,7 +98,17 @@ fn run(
             live_timers: &mut live_timers,
             result: &mut result,
         }
-        .run(incidents)?;
+        .run(incidents);
+        match done {
+            Ok(()) => tx.execute_batch("RELEASE one_host")?,
+            Err(e) => {
+                tx.execute_batch("ROLLBACK TO one_host; RELEASE one_host")?;
+                result.transitions.truncate(before.0);
+                result.queued = before.1;
+                let host = node.config.name.clone();
+                result.failed.get_or_insert((host, e));
+            }
+        }
     }
     timers.retain(|key, _| live_timers.contains(key));
     Ok(result)
@@ -138,19 +153,37 @@ impl HostRun<'_> {
 
         let prefix = format!("{id}:");
         // Conditions not checked now keep their timers for as long as the host exists.
+        // A new sample that does not list a sensor error does check it: it is over.
+        let new_sample = outcome == PollOutcome::NewSample;
         let known: Vec<String> = self
             .timers
             .keys()
-            .filter(|k| k.starts_with(&prefix))
+            .filter(|k| {
+                k.strip_prefix(&prefix)
+                    .is_some_and(|key| !(new_sample && key.starts_with(rules::SENSOR_ERROR_KEY)))
+            })
             .cloned()
             .collect();
+        if new_sample {
+            let listed: HashSet<&str> = findings.iter().map(|f| f.key.as_str()).collect();
+            self.timers.retain(|k, _| {
+                k.strip_prefix(&prefix).is_none_or(|key| {
+                    !key.starts_with(rules::SENSOR_ERROR_KEY) || listed.contains(key)
+                })
+            });
+        }
         self.live_timers.extend(known);
 
         let mut incidents: HashMap<String, FiringAlert> = incidents
             .into_iter()
             .map(|a| (a.event.fingerprint.clone(), a))
             .collect();
+        let mut seen = HashSet::new();
         for finding in findings {
+            // Two devices that claim one id cannot have two incidents.
+            if !seen.insert(finding.key.clone()) {
+                continue;
+            }
             let fingerprint = format!("{prefix}{}", finding.key);
             let incident = incidents.remove(&fingerprint);
             self.apply(finding, fingerprint, incident, stale_limit)?;
@@ -270,6 +303,10 @@ impl HostRun<'_> {
             if let Some(device) = &alert.device_id
                 && !self.node.baseline_gpus.iter().any(|b| b.id == *device)
             {
+                return self.close(alert, AlertResolution::DeviceRemoved);
+            }
+            // The same for the CPU sensor. With a reading there would be a finding.
+            if matches!(key, "cpu_temp" | "cpu_temp:missing") && !self.node.baseline_has_cpu_temp {
                 return self.close(alert, AlertResolution::DeviceRemoved);
             }
         }

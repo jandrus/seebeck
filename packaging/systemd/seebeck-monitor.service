@@ -9,6 +9,8 @@ Wants=network-online.target
 # a monitor whose polling has stopped, which would otherwise look healthy from outside.
 Type=notify
 WatchdogSec=60
+# The first start after an upgrade may convert a large database, which must not be cut short.
+TimeoutStartSec=infinity
 User=seebeck
 Group=seebeck
 ExecStart=/usr/bin/seebeck serve --config /etc/seebeck/monitor.toml

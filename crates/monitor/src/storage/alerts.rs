@@ -212,8 +212,9 @@ pub fn has_undelivered(conn: &Connection, alert_id: i64) -> Result<bool> {
 const OPEN: &str = "sent_at IS NULL AND dropped_at IS NULL";
 
 impl Storage {
-    /// Notifications waiting for delivery, oldest first. Ones older than `max_age` are
-    /// dropped, because old news about an alert helps nobody.
+    /// Notifications waiting for delivery, oldest first. Ones that are no longer worth
+    /// sending are dropped: older than `max_age`, about an incident that ended without
+    /// a message about its end, or silenced since.
     pub fn pending_notifications(
         &self,
         now: DateTime<Utc>,
@@ -221,12 +222,7 @@ impl Storage {
         limit: usize,
     ) -> Result<Vec<QueuedNotification>> {
         self.transaction(|tx| {
-            tx.execute(
-                &format!(
-                    "UPDATE notifications SET dropped_at = ?1 WHERE {OPEN} AND created_at < ?2"
-                ),
-                params![now.to_rfc3339(), (now - max_age).to_rfc3339()],
-            )?;
+            drop_outdated(tx, now, now - max_age)?;
             let mut stmt = tx.prepare(&format!(
                 "SELECT id, kind, event_json FROM notifications
                  WHERE {OPEN} ORDER BY id LIMIT ?1"
@@ -396,6 +392,55 @@ impl Storage {
             _ => Ok(()),
         }
     }
+}
+
+fn drop_outdated(conn: &Connection, now: DateTime<Utc>, oldest: DateTime<Utc>) -> Result<()> {
+    let silences = active_silences(conn, now)?;
+    let mut stmt = conn.prepare(
+        "SELECT q.id, q.alert_id, q.created_at, q.kind = 'resolved', a.state = 'firing',
+                a.node_id, a.kind,
+                EXISTS (SELECT 1 FROM notifications e
+                        WHERE e.alert_id = q.alert_id AND e.kind = 'resolved'
+                              AND e.sent_at IS NULL AND e.dropped_at IS NULL)
+         FROM notifications q JOIN alerts a ON a.id = q.alert_id
+         WHERE q.sent_at IS NULL AND q.dropped_at IS NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut outdated = Vec::new();
+    while let Some(r) = rows.next()? {
+        let (id, alert): (i64, i64) = (r.get(0)?, r.get(1)?);
+        let about_the_end: bool = r.get(3)?;
+        let firing: bool = r.get(4)?;
+        let node: i64 = r.get(5)?;
+        let end_follows: bool = r.get(7)?;
+        let silenced = parse_name(&r.get::<_, String>(6)?)
+            .is_ok_and(|kind| silences.iter().any(|s| s.covers(node, kind)));
+        let too_old = parse_dt(&r.get::<_, String>(2)?) < oldest;
+        let pointless = match firing {
+            true => silenced,
+            false => !end_follows,
+        };
+        if too_old || (!about_the_end && pointless) {
+            outdated.push((id, alert));
+        }
+    }
+    for (id, alert) in outdated {
+        conn.execute(
+            "UPDATE notifications SET dropped_at = ?1 WHERE id = ?2",
+            params![now.to_rfc3339(), id],
+        )?;
+        // The operator knows only what was sent. If the incident is still open, the rest
+        // is news again. MIN prefers 'critical' to 'warning'.
+        conn.execute(
+            "UPDATE alerts SET (announced_severity, last_notified_at) =
+                (SELECT MIN(json_extract(event_json, '$.severity')), MAX(created_at)
+                 FROM notifications
+                 WHERE alert_id = ?1 AND kind <> 'resolved' AND sent_at IS NOT NULL)
+             WHERE id = ?1",
+            params![alert],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn active_silences(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<ActiveSilence>> {

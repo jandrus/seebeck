@@ -4,6 +4,7 @@ use seebeck_protocol::{
 };
 
 use super::*;
+use crate::fleet::ReadScope;
 
 /// A bench with one host, CPU limits 80/95 and a short `for_sec`.
 async fn bench() -> Bench {
@@ -477,4 +478,131 @@ async fn alerts_survive_a_restart_of_the_monitor() {
     assert_eq!(again.run("rig-01", 10, cpu(99.0)).await, []);
     assert_eq!(again.deliver().await, Vec::<String>::new());
     assert_eq!(again.firing()[0].id, before[0].id);
+}
+
+#[tokio::test]
+async fn an_error_listed_twice_is_one_alert_and_does_not_stop_the_fleet() {
+    let b = Bench::new();
+    b.add("rig-01");
+    b.add("rig-02");
+    b.policy(|p| p.cpu_temp.for_sec = 0);
+    for _ in 0..12 {
+        b.clock.advance(10);
+        b.report("rig-01", |s| {
+            for file in ["gpu_busy_percent", "mem_info_vram_used"] {
+                let mut e = sensor_error("amd_drm_read_error");
+                e.message = format!("Failed reading {file}");
+                s.sensor_errors.push(e);
+            }
+        });
+        b.report("rig-02", |s| s.cpu.temp_c = Some(105.0));
+        b.poll().await;
+    }
+    let firing = b.firing();
+    let kinds: Vec<_> = firing.iter().map(|a| (a.host.as_str(), a.kind)).collect();
+    assert!(kinds.contains(&("rig-02", Kind::CpuTemp)), "{kinds:?}");
+    let errors: Vec<_> = firing
+        .iter()
+        .filter(|a| a.kind == Kind::SensorError)
+        .collect();
+    assert_eq!(errors.len(), 1);
+    let message = &errors[0].message;
+    assert!(
+        message.contains("gpu_busy_percent") && message.contains("vram_used"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn two_gpus_that_claim_one_id_do_not_stop_the_fleet() {
+    let b = Bench::new();
+    b.add("rig-01");
+    b.policy(|p| p.gpu_temp.for_sec = 0);
+    let changes = b
+        .run("rig-01", 60, |s| {
+            for g in &mut s.gpus {
+                g.uuid = Some("GPU-same".into());
+                g.temp_c = Some(99.0);
+            }
+        })
+        .await;
+    assert_eq!(changes, [Change::Fired(Kind::GpuTemp, Critical)]);
+}
+
+#[tokio::test]
+async fn trouble_with_one_host_leaves_the_others_monitored() {
+    let b = Bench::new();
+    let broken = b.add("rig-01");
+    b.add("rig-02");
+    b.policy(|p| p.cpu_temp.for_sec = 0);
+    b.core.storage.execute(&format!(
+        "CREATE TRIGGER broken BEFORE INSERT ON alerts WHEN NEW.node_id = {broken}
+         BEGIN SELECT RAISE(ABORT, 'broken on purpose'); END"
+    ));
+    b.clock.advance(10);
+    for host in ["rig-01", "rig-02"] {
+        b.report(host, |s| s.cpu.temp_c = Some(105.0));
+    }
+    let error = b.core.run_poll_cycle().await.unwrap_err().to_string();
+    assert!(error.contains("broken on purpose"), "{error}");
+    let hosts: Vec<_> = b.firing().into_iter().map(|a| a.host).collect();
+    assert_eq!(hosts, ["rig-02"]);
+}
+
+#[tokio::test]
+async fn accepting_the_loss_of_the_cpu_sensor_closes_its_alerts() {
+    let b = bench().await;
+    b.policy(|p| p.cpu_temp.for_sec = 0);
+    b.run("rig-01", 10, cpu(99.0)).await;
+    let gone = |s: &mut NodeSnapshot| s.cpu.temp_c = None;
+    b.run("rig-01", 60, gone).await;
+    let mut kinds: Vec<_> = b.firing().iter().map(|a| a.kind.as_str()).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["cpu_temp", "hardware_dropped"]);
+
+    let id = b.core.storage.list_nodes().unwrap()[0].config.id;
+    b.core.reset_node_baseline(id).unwrap();
+    b.run("rig-01", 10, gone).await;
+    assert_eq!(b.firing(), []);
+}
+
+#[tokio::test]
+async fn single_sensor_errors_do_not_add_up_to_a_lasting_one() {
+    let b = bench().await;
+    b.policy(|p| p.sensor_error_for_sec = 60);
+    let mut changes = Vec::new();
+    for _ in 0..30 {
+        changes.extend(
+            b.run("rig-01", 10, |s| {
+                s.sensor_errors = vec![sensor_error("hwmon_read_error")]
+            })
+            .await,
+        );
+        changes.extend(b.run("rig-01", 10, |_| {}).await);
+    }
+    assert_eq!(changes, []);
+}
+
+#[tokio::test]
+async fn a_slowly_polled_host_is_offline_in_the_status_and_the_alerts_alike() {
+    let b = Bench::new();
+    let id = b.add("rig-01");
+    let mut slow = node("rig-01");
+    slow.poll_interval_sec = Some(300);
+    b.core.update_node(id, &slow).unwrap();
+    b.run("rig-01", 300, |_| {}).await;
+    b.fail("rig-01");
+    let mut offline_seen = false;
+    for _ in 0..90 {
+        b.cycle().await;
+        let host = b.core.fleet_summary(ReadScope::LOCAL).unwrap();
+        let status = host.hosts[0].status;
+        let alert = b.firing().into_iter().find(|a| a.kind == Kind::HostOffline);
+        assert_eq!(status == HostStatus::Offline, alert.is_some());
+        if let Some(alert) = alert {
+            offline_seen = true;
+            assert!(!alert.no_data, "failed polls are the evidence");
+        }
+    }
+    assert!(offline_seen);
 }

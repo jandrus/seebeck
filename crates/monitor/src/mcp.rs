@@ -21,6 +21,8 @@ use crate::storage::StorageError;
 use crate::storage::history::metric_names;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+/// Versions a client may name in the header after the handshake.
+pub const MCP_KNOWN_VERSIONS: [&str; 2] = ["2025-03-26", MCP_PROTOCOL_VERSION];
 
 const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;

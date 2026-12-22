@@ -126,6 +126,12 @@ async fn create_admin(
     interactive: bool,
 ) -> Result<(), String> {
     if core.storage.user_count().map_err(text)? > 0 {
+        if password.is_some() {
+            eprintln!(
+                "note: there is an account already, so the admin password you gave was not \
+                 used. Passwords are changed in the web UI or with `seebeck users`."
+            );
+        }
         return Ok(());
     }
     let username = match username {

@@ -52,7 +52,7 @@ impl Storage {
     /// The GPU most recently sampled at this position, for cards no longer in the host.
     pub fn gpu_id_last_at_index(&self, node_id: i64, index: u32) -> Result<Option<String>> {
         Ok(self
-            .conn()
+            .reader()
             .query_row(
                 "SELECT gpu_id FROM gpu_samples WHERE node_id = ?1 AND gpu_index = ?2
                  ORDER BY ts DESC LIMIT 1",
@@ -90,7 +90,7 @@ impl Storage {
             args.push(id.to_string().into());
         }
 
-        let conn = self.conn();
+        let conn = self.reader();
         let (samples, min, avg, max): (u64, Option<f64>, Option<f64>, Option<f64>) = conn
             .query_row(
                 &format!(
