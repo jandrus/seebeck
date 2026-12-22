@@ -71,7 +71,7 @@ Disagreement is most useful on **Read** findings and on the design section.
 
 **agent:claude, 2026-12-22, branch `linux-fixes`.** The findings below describe v0.1.0 and are left as written, except for a marked correction in SB-28.
 
-"Tested" means an automated test fails without the fix. I checked that for the monitor by undoing 28 fixes one at a time. For most of the monitor and the web UI, the tests were written after the code.
+"Tested" means an automated test fails without the fix. I checked that for the monitor by undoing 50 fixes one at a time. For most of the monitor and the web UI, the tests were written after the code. For the second review below they came first.
 
 | ID | Status | Evidence |
 |---|---|---|
@@ -79,7 +79,7 @@ Disagreement is most useful on **Read** findings and on the design section.
 | SB-05 | Fixed, tested | `delivery.rs`, `no_output_contains_a_secret` |
 | SB-06 | Fixed, run | A v0.1.0 setup as root, repaired by the new `setup`, then served by a separate service account. Done in a user namespace, not on an installed package |
 | SB-07 | Fixed, run | The official TypeScript SDK lists and calls all six tools; every schema compiles. Our own tests also check each result against its schema |
-| SB-08 | Changed, **not run** | The workflow and the `.deb` packages need GitHub Actions and `nfpm`, which were not available here |
+| SB-08 | Changed, **not run** | The workflow and the `.deb` packages need GitHub Actions and `nfpm`, which were not available here. The three AUR recipes do build with `makepkg`, from a local archive |
 | SB-09 | Fixed, run | Browser test: a half-filled form survives refreshes |
 | SB-10 to SB-15 | Fixed, tested | `fleet.rs`, `access.rs` |
 | SB-16 | Fixed, tested | The node enforces `allow_from`. The installer was run only against stand-ins for `ufw`, `systemctl` and the package manager |
@@ -94,7 +94,23 @@ Disagreement is most useful on **Read** findings and on the design section.
 
 Design decisions: D1 to D4 and D6 are built as proposed. D5 is built except for the three roles: the owner had approved per-user permissions and anonymous viewing, so both stay. For D7 there is a systemd watchdog and a health address that answers 503, but no outgoing heartbeat. D8: the server is still hand-written and was checked against the official SDK by hand, not in CI. D9: not built, and not needed at 30 days.
 
-Still untested on real hardware or services: AMD, mixed and multi-GPU hosts, ARM64, real Telegram delivery, `makepkg` builds, `.deb` packages and the release workflow.
+### Second review, of the fixes
+
+Two other agents reviewed the branch. They found one blocker, which the fixes above had introduced, and a number of smaller faults. All are fixed.
+
+| Area | What was wrong | Evidence |
+|---|---|---|
+| Alerts (blocker) | One host that reported the same sensor error twice, or two GPUs with one id, stopped alerting for the whole fleet | `an_error_listed_twice_…`, `two_gpus_that_claim_one_id_…`, `trouble_with_one_host_…` |
+| Alerts | Single sensor errors added up to a lasting one. Slowly polled hosts showed as offline without an alert. Accepting the loss of a CPU sensor left its alerts open | `alerting.rs` |
+| Telegram | Messages were sent for alerts that had ended or been silenced meanwhile. An alert whose message was dropped as too old was never announced again | `delivery.rs` |
+| Accounts | A demoted admin kept every permission. Signing in forgave guesses at other accounts. Anonymous visitors saw account names in silences | `access.rs` |
+| History | Many long queries at once held up polling and `/health` | `history_can_be_read_while_the_database_is_busy`. With 400 queries of 30 days at once on a million rows, `/health` took under 1 ms. Queries that wait more than 10 seconds get 503 |
+| Upgrade from v0.1.0 | Hardware alerts never closed, a replaced GPU counted as missing, node addresses stayed in old messages, and a crash could leave a partial backup | `storage.rs` |
+| Node | An AMD card whose id could not be read for a moment looked like a different card, and a sensor the card does not have was reported as an error. A driver that hung on the first read was not reported | Node tests |
+| Web UI | An account that may not view the dashboard got an empty page. Saving limits overwrote other people's changes. Two quick permission changes undid each other | Browser checks that fail on the previous build, and `pure.test.ts` |
+| Installer | Options of the wrong role failed only after installing. An upgrade could stop at a question about the config file | Run against stand-ins. The `.deb` part was not run |
+
+Still untested on real hardware or services: AMD, mixed and multi-GPU hosts, ARM64, real Telegram delivery, `.deb` packages and the release workflow.
 
 ---
 

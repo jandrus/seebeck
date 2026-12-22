@@ -57,7 +57,7 @@ After installing the monitor:
 
 - **First administrator:** pass `--admin-user` and `--admin-password-file` to the installer, or run `sudo seebeck setup-code` and enter the code in the web UI.
 - **CLI and MCP without sudo:** `sudo usermod -aG seebeck $USER`, then sign out and in again. Members of the `seebeck` group can read the whole fleet's status, but change nothing.
-- **Who can read a node:** `--allow-from` takes the monitor's address, or networks. The node itself refuses everyone else. Without it, anyone who can reach the port can read the hardware data.
+- **Who can read a node:** `--allow-from` takes the monitor's address, or networks. The node itself refuses everyone else. Without it, anyone who can reach the port can read the hardware data. `--allow-from any` removes an earlier limit.
 
 - **Arch / CachyOS AUR:** PKGBUILDs live in `packaging/aur/` (`seebeck`, `seebeck-node-bin`, `seebeck-monitor-bin`).
 - **Debian / Ubuntu APT:** `.deb` specs live in `packaging/nfpm/`, published as a GPG-signed DEB822 APT repository via `.github/workflows/release.yml`.

@@ -606,3 +606,23 @@ async fn a_slowly_polled_host_is_offline_in_the_status_and_the_alerts_alike() {
     }
     assert!(offline_seen);
 }
+
+#[tokio::test]
+async fn one_missed_poll_of_a_slowly_polled_host_is_not_an_outage() {
+    let b = Bench::new();
+    let id = b.add("rig-01");
+    let mut slow = node("rig-01");
+    slow.poll_interval_sec = Some(300);
+    b.core.update_node(id, &slow).unwrap();
+    b.run("rig-01", 300, |_| {}).await;
+
+    b.fail("rig-01");
+    let mut changes = Vec::new();
+    for _ in 0..30 {
+        changes.extend(b.cycle().await);
+    }
+    let host = &b.core.storage.list_nodes().unwrap()[0];
+    assert_eq!(host.consecutive_failures, 1, "exactly one poll was due");
+    changes.extend(b.run("rig-01", 300, |_| {}).await);
+    assert_eq!(changes, []);
+}
