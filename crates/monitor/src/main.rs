@@ -22,9 +22,9 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
-use config::{MonitorConfig, DEFAULT_MONITOR_CONFIG_PATH};
+use config::{DEFAULT_MONITOR_CONFIG_PATH, MonitorConfig};
 use core::{MonitorCore, SystemClock};
-use http::{build_router, MonitorHttpState};
+use http::{MonitorHttpState, build_router};
 use poller::HttpNodeFetcher;
 use storage::Storage;
 use telegram::TelegramNotifier;
@@ -323,7 +323,13 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
                 for h in &summary.hosts {
                     println!(
                         "  - {:16} [{:?}] cpu={:?}°C / {:?}% | ram={:?}% | gpus={} max_gpu={:?}°C",
-                        h.host, h.status, h.cpu_temp_c, h.cpu_pct, h.mem_pct, h.gpu_count, h.max_gpu_temp_c
+                        h.host,
+                        h.status,
+                        h.cpu_temp_c,
+                        h.cpu_pct,
+                        h.mem_pct,
+                        h.gpu_count,
+                        h.max_gpu_temp_c
                     );
                 }
             }
@@ -386,12 +392,14 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
         }
         Command::Gpus { host, vendor } => {
             let core = open_core(&cfg)?;
-            let v = vendor.as_deref().and_then(|s| match s.to_ascii_lowercase().as_str() {
-                "nvidia" => Some(GpuVendor::Nvidia),
-                "amd" => Some(GpuVendor::Amd),
-                "intel" => Some(GpuVendor::Intel),
-                _ => None,
-            });
+            let v = vendor
+                .as_deref()
+                .and_then(|s| match s.to_ascii_lowercase().as_str() {
+                    "nvidia" => Some(GpuVendor::Nvidia),
+                    "amd" => Some(GpuVendor::Amd),
+                    "intel" => Some(GpuVendor::Intel),
+                    _ => None,
+                });
             let gpus = core
                 .list_gpus(host.as_deref(), v)
                 .map_err(|e| (1, e.to_string()))?;
@@ -502,9 +510,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
         }
         Command::Mcp => {
             let core = open_core(&cfg)?;
-            mcp::run_stdio_server(core)
-                .await
-                .map_err(|e| (1, e))?;
+            mcp::run_stdio_server(core).await.map_err(|e| (1, e))?;
             Ok(0)
         }
         Command::Schema => {
@@ -628,7 +634,10 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
                     "No admin user yet (run `seebeck setup` or open Web UI to bootstrap)".into()
                 },
             });
-            let tg = core.storage.get_telegram_view().map_err(|e| (1, e.to_string()))?;
+            let tg = core
+                .storage
+                .get_telegram_view()
+                .map_err(|e| (1, e.to_string()))?;
             checks.push(DoctorCheck {
                 name: "telegram".into(),
                 status: if tg.enabled && tg.token_configured && !tg.chat_id.is_empty() {
@@ -640,7 +649,11 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
                     "enabled={}, token_configured={}, chat_id={}",
                     tg.enabled,
                     tg.token_configured,
-                    if tg.chat_id.is_empty() { "(unset)" } else { &tg.chat_id }
+                    if tg.chat_id.is_empty() {
+                        "(unset)"
+                    } else {
+                        &tg.chat_id
+                    }
                 ),
             });
 
@@ -671,12 +684,12 @@ mod tests {
     use crate::core::Clock;
     use async_trait::async_trait;
     use axum::body::Body;
-    use axum::http::{header, Method, Request, StatusCode};
+    use axum::http::{Method, Request, StatusCode, header};
     use chrono::{DateTime, Duration as ChronoDuration, Utc};
     use seebeck_protocol::{
         AlarmPolicy, BootstrapAdminRequest, CpuMetrics, CpuVendor, GpuMetrics, GpuPowerState,
-        MemoryMetrics, NodeConfigUpsert, NodeSnapshot, SensorError, TelegramSettingsUpdate,
-        UpdateUserRequest, UserPermissions, SCHEMA_VERSION,
+        MemoryMetrics, NodeConfigUpsert, NodeSnapshot, SCHEMA_VERSION, SensorError,
+        TelegramSettingsUpdate, UpdateUserRequest, UserPermissions,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -744,7 +757,11 @@ mod tests {
         for i in 0..gpus {
             gpu_vec.push(GpuMetrics {
                 index: i as u32,
-                vendor: if i == 0 { GpuVendor::Nvidia } else { GpuVendor::Amd },
+                vendor: if i == 0 {
+                    GpuVendor::Nvidia
+                } else {
+                    GpuVendor::Amd
+                },
                 model: if i == 0 {
                     "NVIDIA GeForce RTX 4090".into()
                 } else {
@@ -888,11 +905,10 @@ mod tests {
         assert!(tr2.iter().any(|t| matches!(t, alerts::AlertTransition::Fired(a) if a.kind == seebeck_protocol::AlertConditionKind::HardwareDropped)));
 
         // 5. Two consecutive scrape failures -> HostOffline fires!
-        fetcher
-            .0
-            .lock()
-            .unwrap()
-            .insert("http://rig-01:9110".into(), Err("connection refused".into()));
+        fetcher.0.lock().unwrap().insert(
+            "http://rig-01:9110".into(),
+            Err("connection refused".into()),
+        );
         clock.advance(10);
         let _ = core.run_poll_cycle().await.unwrap();
         clock.advance(10);
@@ -987,7 +1003,10 @@ mod tests {
             .await
             .unwrap();
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
-        assert!(!body_str.contains("SUPER_SECRET_TOKEN"), "raw token leaked!");
+        assert!(
+            !body_str.contains("SUPER_SECRET_TOKEN"),
+            "raw token leaked!"
+        );
         assert!(body_str.contains("••••9876"));
 
         // 3. Create viewer user -> cannot edit alarms until admin grants manage_alarms
@@ -1010,7 +1029,9 @@ mod tests {
                     .uri("/api/v1/settings/alarms")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::COOKIE, &viewer_cookie)
-                    .body(Body::from(serde_json::to_vec(&AlarmPolicy::default()).unwrap()))
+                    .body(Body::from(
+                        serde_json::to_vec(&AlarmPolicy::default()).unwrap(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -1037,7 +1058,9 @@ mod tests {
                     .uri("/api/v1/settings/alarms")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::COOKIE, &viewer_cookie)
-                    .body(Body::from(serde_json::to_vec(&AlarmPolicy::default()).unwrap()))
+                    .body(Body::from(
+                        serde_json::to_vec(&AlarmPolicy::default()).unwrap(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -1058,8 +1081,10 @@ mod tests {
             .unwrap();
         let tools = tools_resp["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 6);
-        assert!(tools
-            .iter()
-            .all(|t| t["annotations"]["readOnlyHint"] == serde_json::json!(true)));
+        assert!(
+            tools
+                .iter()
+                .all(|t| t["annotations"]["readOnlyHint"] == serde_json::json!(true))
+        );
     }
 }

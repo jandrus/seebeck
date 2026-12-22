@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use amd_drm::AmdDrmReader;
 use hwmon::HwmonReader;
 use nvidia_nvml::{NvidiaGpuSource, RealNvmlAdapter};
-use procfs::{cpu_usage_delta, CpuJiffies, ProcfsReader};
+use procfs::{CpuJiffies, ProcfsReader, cpu_usage_delta};
 
 /// Deep hardware telemetry module behind a small, deterministic interface.
 /// Hides procfs, hwmon, mainline amdgpu DRM sysfs, and runtime-dlopen NVML behind one seam.

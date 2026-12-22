@@ -31,7 +31,9 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
 
     if interactive {
         println!("=== Seebeck Central Monitor Setup ===");
-        println!("(You can also edit nodes, alarm thresholds, Telegram, and users anytime in the Web UI.)\n");
+        println!(
+            "(You can also edit nodes, alarm thresholds, Telegram, and users anytime in the Web UI.)\n"
+        );
     }
 
     if let Some(b) = opts.bind {
@@ -95,7 +97,9 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
                 println!("  ✓ Created initial admin user.");
             }
         } else if interactive {
-            println!("  (Skipped admin creation — Web UI will prompt to create the initial admin on first visit.)");
+            println!(
+                "  (Skipped admin creation — Web UI will prompt to create the initial admin on first visit.)"
+            );
         }
     }
 
@@ -122,7 +126,9 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
         add_node_spec(&core, entry, interactive).await?;
     }
     if interactive && opts.nodes.is_empty() {
-        println!("\nAdd monitored nodes (format: `rig-01=http://10.0.1.11:9110` or blank to finish):");
+        println!(
+            "\nAdd monitored nodes (format: `rig-01=http://10.0.1.11:9110` or blank to finish):"
+        );
         loop {
             let line = prompt_default("Node", "")?;
             if line.trim().is_empty() {
@@ -238,7 +244,9 @@ fn prompt_default(label: &str, default: &str) -> Result<String, String> {
     }
     io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
     let trimmed = line.trim();
     if trimmed.is_empty() {
         Ok(default.to_string())

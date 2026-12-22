@@ -3,7 +3,7 @@ use seebeck_protocol::{
     AlertEvent, AlertState, CompareHostEntry, FleetSummary, HostDetail, MetricHistoryResponse,
     SensorMatch,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -215,11 +215,15 @@ impl McpServer {
     }
 
     fn call_tool(&self, params: &Value) -> Result<Value, (i32, String, Option<Value>)> {
-        let name = params
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or((-32602, "Missing tool name".into(), None))?;
-        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let name = params.get("name").and_then(Value::as_str).ok_or((
+            -32602,
+            "Missing tool name".into(),
+            None,
+        ))?;
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
 
         match name {
             "get_fleet_summary" => {
@@ -272,16 +276,17 @@ impl McpServer {
                 }
             }
             "list_alerts" => {
-                let state = match args.get("state").and_then(Value::as_str).unwrap_or("firing") {
+                let state = match args
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("firing")
+                {
                     "firing" => Some(AlertState::Firing),
                     "resolved" => Some(AlertState::Resolved),
                     _ => None,
                 };
                 let host = args.get("host").and_then(Value::as_str);
-                let limit = args
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(50) as usize;
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
                 match self.core.list_alerts(state, host, limit) {
                     Ok(alerts) => {
                         let text = if alerts.is_empty() {
@@ -289,7 +294,12 @@ impl McpServer {
                         } else {
                             alerts
                                 .iter()
-                                .map(|a| format!("[{:?}/{:?}] {}: {}", a.state, a.severity, a.host, a.message))
+                                .map(|a| {
+                                    format!(
+                                        "[{:?}/{:?}] {}: {}",
+                                        a.state, a.severity, a.host, a.message
+                                    )
+                                })
                                 .collect::<Vec<_>>()
                                 .join("\n")
                         };
@@ -305,12 +315,13 @@ impl McpServer {
                 let Some(metric) = args.get("metric").and_then(Value::as_str) else {
                     return Ok(tool_err("Missing required argument: metric".into()));
                 };
-                let gpu_index = args.get("gpu_index").and_then(Value::as_u64).map(|v| v as u32);
-                let window = args.get("window").and_then(Value::as_str).unwrap_or("1h");
-                let max_points = args
-                    .get("max_points")
+                let gpu_index = args
+                    .get("gpu_index")
                     .and_then(Value::as_u64)
-                    .unwrap_or(60) as usize;
+                    .map(|v| v as u32);
+                let window = args.get("window").and_then(Value::as_str).unwrap_or("1h");
+                let max_points =
+                    args.get("max_points").and_then(Value::as_u64).unwrap_or(60) as usize;
                 match self
                     .core
                     .query_history(host, metric, gpu_index, window, max_points)
@@ -333,10 +344,7 @@ impl McpServer {
                 let Some(metric) = args.get("metric").and_then(Value::as_str) else {
                     return Ok(tool_err("Missing required argument: metric".into()));
                 };
-                let limit = args
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(10) as usize;
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
                 match self.core.compare_hosts(metric, limit) {
                     Ok(entries) => {
                         let text = entries
@@ -423,10 +431,11 @@ impl McpServer {
     }
 
     fn read_resource(&self, params: &Value) -> Result<Value, (i32, String, Option<Value>)> {
-        let uri = params
-            .get("uri")
-            .and_then(Value::as_str)
-            .ok_or((-32602, "Missing resource uri".into(), None))?;
+        let uri = params.get("uri").and_then(Value::as_str).ok_or((
+            -32602,
+            "Missing resource uri".into(),
+            None,
+        ))?;
 
         let payload: Value = if uri == "fleet://summary" {
             serde_json::to_value(self.core.fleet_summary().map_err(internal_err)?).unwrap()

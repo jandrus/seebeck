@@ -13,8 +13,8 @@ use tokio::net::TcpListener;
 use tracing::{error, info};
 
 use collector::TelemetryCollector;
-use config::{NodeConfig, DEFAULT_CONFIG_PATH};
-use http::{build_router, NodeHttpState};
+use config::{DEFAULT_CONFIG_PATH, NodeConfig};
+use http::{NodeHttpState, build_router};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -210,7 +210,10 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
 }
 
 fn print_snapshot_human(snap: &NodeSnapshot) {
-    println!("Host: {} ({} / {})", snap.hostname, snap.os_pretty, snap.kernel);
+    println!(
+        "Host: {} ({} / {})",
+        snap.hostname, snap.os_pretty, snap.kernel
+    );
     println!(
         "CPU:  {} | usage={} | temp={}",
         snap.cpu.model,
@@ -340,7 +343,11 @@ mod tests {
             "class/drm/card0/device/uevent",
             "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n",
         );
-        write_fixture(&sys, "class/drm/card0/device/power/runtime_status", "active\n");
+        write_fixture(
+            &sys,
+            "class/drm/card0/device/power/runtime_status",
+            "active\n",
+        );
         write_fixture(&sys, "class/drm/card0/device/gpu_busy_percent", "72\n");
         write_fixture(
             &sys,
@@ -352,14 +359,26 @@ mod tests {
             "class/drm/card0/device/mem_info_vram_total",
             "25769803776\n",
         );
-        write_fixture(&sys, "class/drm/card0/device/hwmon/hwmon2/temp1_label", "edge\n");
-        write_fixture(&sys, "class/drm/card0/device/hwmon/hwmon2/temp1_input", "64000\n");
+        write_fixture(
+            &sys,
+            "class/drm/card0/device/hwmon/hwmon2/temp1_label",
+            "edge\n",
+        );
+        write_fixture(
+            &sys,
+            "class/drm/card0/device/hwmon/hwmon2/temp1_input",
+            "64000\n",
+        );
         write_fixture(
             &sys,
             "class/drm/card0/device/hwmon/hwmon2/temp2_label",
             "junction\n",
         );
-        write_fixture(&sys, "class/drm/card0/device/hwmon/hwmon2/temp2_input", "79000\n");
+        write_fixture(
+            &sys,
+            "class/drm/card0/device/hwmon/hwmon2/temp2_input",
+            "79000\n",
+        );
         write_fixture(
             &sys,
             "class/drm/card0/device/hwmon/hwmon2/power1_average",
@@ -446,7 +465,13 @@ mod tests {
         ] {
             let res = app
                 .clone()
-                .oneshot(Request::builder().method(Method::GET).uri(path).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK, "GET {path} failed");

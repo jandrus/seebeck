@@ -23,7 +23,10 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
         println!("=== Seebeck Node Setup (Stateless Read-Only Agent) ===");
         println!("Detected hardware:");
         for check in &report.checks {
-            println!("  - {:18} [{:?}] {}", check.name, check.status, check.detail);
+            println!(
+                "  - {:18} [{:?}] {}",
+                check.name, check.status, check.detail
+            );
         }
         println!();
     }
@@ -50,7 +53,10 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
         cfg.hostname_override = (!h.trim().is_empty()).then_some(h);
     } else if !opts.non_interactive && io::stdin().is_terminal() {
         let current = cfg.hostname_override.as_deref().unwrap_or("");
-        let ans = prompt_default("Optional hostname override (leave blank for system hostname)", current)?;
+        let ans = prompt_default(
+            "Optional hostname override (leave blank for system hostname)",
+            current,
+        )?;
         cfg.hostname_override = (!ans.trim().is_empty()).then_some(ans);
     }
 
@@ -83,7 +89,9 @@ fn prompt_default(label: &str, default: &str) -> Result<String, String> {
     }
     io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
     let trimmed = line.trim();
     if trimmed.is_empty() {
         Ok(default.to_string())

@@ -1,5 +1,5 @@
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -14,9 +14,11 @@ use seebeck_protocol::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::auth::{extract_session_cookie, has_permission, Permission, SESSION_COOKIE_NAME, SESSION_TTL_DAYS};
+use crate::auth::{
+    Permission, SESSION_COOKIE_NAME, SESSION_TTL_DAYS, extract_session_cookie, has_permission,
+};
 use crate::core::MonitorCore;
-use crate::mcp::{McpServer, MCP_PROTOCOL_VERSION};
+use crate::mcp::{MCP_PROTOCOL_VERSION, McpServer};
 use crate::storage::StorageError;
 
 #[derive(RustEmbed)]
@@ -60,7 +62,10 @@ pub fn build_router(state: MonitorHttpState) -> Router {
         .route("/api/v1/nodes", post(post_node))
         .route("/api/v1/nodes/probe", post(post_probe_node))
         .route("/api/v1/nodes/{id}", put(put_node).delete(delete_node))
-        .route("/api/v1/nodes/{id}/reset-baseline", post(post_reset_baseline))
+        .route(
+            "/api/v1/nodes/{id}/reset-baseline",
+            post(post_reset_baseline),
+        )
         // Users & Permissions Management (RBAC: manage_users / admin)
         .route("/api/v1/users", get(get_users).post(post_user))
         .route("/api/v1/users/{id}", put(put_user).delete(delete_user))
@@ -86,7 +91,10 @@ fn resolve_user(core: &MonitorCore, headers: &HeaderMap) -> Result<Option<UserVi
     core.session_user(&token).map_err(ApiError::from)
 }
 
-fn require_view_access(core: &MonitorCore, headers: &HeaderMap) -> Result<Option<UserView>, ApiError> {
+fn require_view_access(
+    core: &MonitorCore,
+    headers: &HeaderMap,
+) -> Result<Option<UserView>, ApiError> {
     let user = resolve_user(core, headers)?;
     if let Some(u) = user {
         if has_permission(&u, Permission::ViewDashboard) {
@@ -182,7 +190,8 @@ async fn post_logout(
     State(state): State<MonitorHttpState>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    if let Some(tok) = extract_session_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+    if let Some(tok) =
+        extract_session_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
     {
         let _ = state.core.logout(&tok);
     }
@@ -194,7 +203,9 @@ async fn post_logout(
 
 // ---------- Read Telemetry Handlers ----------
 
-async fn get_health(State(state): State<MonitorHttpState>) -> Result<Json<MonitorHealth>, ApiError> {
+async fn get_health(
+    State(state): State<MonitorHttpState>,
+) -> Result<Json<MonitorHealth>, ApiError> {
     Ok(Json(state.core.health()?))
 }
 
@@ -262,12 +273,15 @@ async fn get_gpus(
     Query(q): Query<GpuQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_view_access(&state.core, &headers)?;
-    let vendor = q.vendor.as_deref().and_then(|v| match v.to_ascii_lowercase().as_str() {
-        "nvidia" => Some(GpuVendor::Nvidia),
-        "amd" => Some(GpuVendor::Amd),
-        "intel" => Some(GpuVendor::Intel),
-        _ => None,
-    });
+    let vendor = q
+        .vendor
+        .as_deref()
+        .and_then(|v| match v.to_ascii_lowercase().as_str() {
+            "nvidia" => Some(GpuVendor::Nvidia),
+            "amd" => Some(GpuVendor::Amd),
+            "intel" => Some(GpuVendor::Intel),
+            _ => None,
+        });
     let gpus = state.core.list_gpus(q.host.as_deref(), vendor)?;
     Ok(Json(serde_json::json!({ "gpus": gpus })))
 }

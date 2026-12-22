@@ -4,8 +4,8 @@ use seebeck_protocol::{
     BootstrapAdminRequest, CompareHostEntry, CreateSilenceRequest, CreateUserRequest, FleetCounts,
     FleetGpuEntry, FleetStatus, FleetSummary, GpuVendor, HostDetail, HostRollup, HostStatus,
     MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeConfigEntry, NodeConfigUpsert,
-    NodeSnapshot, SensorMatch, SilenceRecord, TelegramSettingsUpdate, TelegramSettingsView,
-    UpdateUserRequest, UserRole, UserView, SCHEMA_VERSION,
+    NodeSnapshot, SCHEMA_VERSION, SensorMatch, SilenceRecord, TelegramSettingsUpdate,
+    TelegramSettingsView, UpdateUserRequest, UserRole, UserView,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -139,7 +139,9 @@ impl MonitorCore {
 
     pub fn fleet_summary(&self) -> Result<FleetSummary, StorageError> {
         let nodes = self.storage.list_nodes_runtime()?;
-        let firing = self.storage.list_alerts(Some(AlertState::Firing), None, 200)?;
+        let firing = self
+            .storage
+            .list_alerts(Some(AlertState::Firing), None, 200)?;
 
         let mut alerts_by_host: HashMap<&str, Vec<&AlertEvent>> = HashMap::new();
         for a in &firing {
@@ -193,7 +195,9 @@ impl MonitorCore {
             .collect();
         anomalies.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.host.cmp(&b.host)));
 
-        let fleet_status = if anomalies.iter().any(|a| a.severity == AlertSeverity::Critical)
+        let fleet_status = if anomalies
+            .iter()
+            .any(|a| a.severity == AlertSeverity::Critical)
             || offline_hosts > 0
         {
             FleetStatus::Critical
@@ -295,9 +299,9 @@ impl MonitorCore {
     ) -> Result<MetricHistoryResponse, StorageError> {
         let dur = parse_window(window)?;
         let since_ts = (self.now() - dur).timestamp();
-        let points =
-            self.storage
-                .query_metric_history(host, metric, gpu_index, since_ts, max_points)?;
+        let points = self
+            .storage
+            .query_metric_history(host, metric, gpu_index, since_ts, max_points)?;
 
         let (min, avg, p95, max) = summarize_series(&points);
         Ok(MetricHistoryResponse {
@@ -458,7 +462,10 @@ impl MonitorCore {
         })
     }
 
-    pub fn update_access_settings(&self, access: &AccessSettings) -> Result<AccessSettings, StorageError> {
+    pub fn update_access_settings(
+        &self,
+        access: &AccessSettings,
+    ) -> Result<AccessSettings, StorageError> {
         self.storage.set_access_settings(access)?;
         Ok(access.clone())
     }
@@ -559,7 +566,11 @@ impl MonitorCore {
         Ok((user, token))
     }
 
-    pub fn login(&self, username: &str, password: &str) -> Result<Option<(UserView, String)>, StorageError> {
+    pub fn login(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<(UserView, String)>, StorageError> {
         self.storage
             .authenticate_and_create_session(username, password, self.now())
     }
@@ -653,7 +664,9 @@ fn build_host_rollup(node: &StoredNodeRuntime, active_alerts: &[&AlertEvent]) ->
             s.gpus.iter().filter_map(|g| g.vram_pct).reduce(f64::max),
             s.sensor_errors.len(),
         ),
-        None => (None, None, None, None, None, None, None, 0, 0, 0, None, None, None, 0),
+        None => (
+            None, None, None, None, None, None, None, 0, 0, 0, None, None, None, 0,
+        ),
     };
 
     HostRollup {
@@ -707,7 +720,9 @@ pub fn parse_window(window: &str) -> Result<Duration, StorageError> {
     )))
 }
 
-fn summarize_series(points: &[seebeck_protocol::HistoryPoint]) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+fn summarize_series(
+    points: &[seebeck_protocol::HistoryPoint],
+) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
     if points.is_empty() {
         return (None, None, None, None);
     }

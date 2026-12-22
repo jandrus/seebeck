@@ -1,5 +1,5 @@
 use axum::extract::State;
-use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -150,7 +150,9 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
             g.index
         );
         if let Some(t) = g.temp_c {
-            out.push_str(&format!("seebeck_gpu_temperature_celsius{{{labels}}} {t}\n"));
+            out.push_str(&format!(
+                "seebeck_gpu_temperature_celsius{{{labels}}} {t}\n"
+            ));
         }
         if let Some(ht) = g.hotspot_temp_c {
             out.push_str(&format!(
@@ -158,16 +160,22 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
             ));
         }
         if let Some(u) = g.util_pct {
-            out.push_str(&format!("seebeck_gpu_utilization_percent{{{labels}}} {u}\n"));
+            out.push_str(&format!(
+                "seebeck_gpu_utilization_percent{{{labels}}} {u}\n"
+            ));
         }
         if let Some(vp) = g.vram_pct {
-            out.push_str(&format!("seebeck_gpu_vram_usage_percent{{{labels}}} {vp}\n"));
+            out.push_str(&format!(
+                "seebeck_gpu_vram_usage_percent{{{labels}}} {vp}\n"
+            ));
         }
         if let Some(used) = g.vram_used_bytes {
             out.push_str(&format!("seebeck_gpu_vram_used_bytes{{{labels}}} {used}\n"));
         }
         if let Some(total) = g.vram_total_bytes {
-            out.push_str(&format!("seebeck_gpu_vram_total_bytes{{{labels}}} {total}\n"));
+            out.push_str(&format!(
+                "seebeck_gpu_vram_total_bytes{{{labels}}} {total}\n"
+            ));
         }
         if let Some(w) = g.power_watts {
             out.push_str(&format!("seebeck_gpu_power_watts{{{labels}}} {w}\n"));
@@ -260,5 +268,7 @@ async fn get_openapi_json() -> Json<serde_json::Value> {
 }
 
 fn escape_prom(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', " ")
 }

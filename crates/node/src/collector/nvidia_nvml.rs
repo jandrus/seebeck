@@ -1,5 +1,5 @@
-use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use nvml_wrapper::Nvml;
+use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use seebeck_protocol::{GpuMetrics, GpuPowerState, GpuVendor, SensorError};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,10 @@ impl NvidiaGpuSource for RealNvmlAdapter {
             let (vram_used_bytes, vram_total_bytes, vram_pct) = match device.memory_info() {
                 Ok(mem) => {
                     let pct = if mem.total > 0 {
-                        Some(round1(((mem.used as f64) / (mem.total as f64)) * 100.0).clamp(0.0, 100.0))
+                        Some(
+                            round1(((mem.used as f64) / (mem.total as f64)) * 100.0)
+                                .clamp(0.0, 100.0),
+                        )
                     } else {
                         None
                     };

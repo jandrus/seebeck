@@ -1,16 +1,18 @@
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use seebeck_protocol::{
-    redact_secret_hint, AccessSettings, AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity,
-    AlertState, CreateSilenceRequest, CreateUserRequest, HistoryPoint, HostAlarmOverride,
-    NodeConfigEntry, NodeConfigUpsert, NodeSnapshot, SilenceRecord, TelegramSettingsUpdate,
-    TelegramSettingsView, UpdateUserRequest, UserPermissions, UserRole, UserView,
+    AccessSettings, AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, AlertState,
+    CreateSilenceRequest, CreateUserRequest, HistoryPoint, HostAlarmOverride, NodeConfigEntry,
+    NodeConfigUpsert, NodeSnapshot, SilenceRecord, TelegramSettingsUpdate, TelegramSettingsView,
+    UpdateUserRequest, UserPermissions, UserRole, UserView, redact_secret_hint,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use thiserror::Error;
 
-use crate::auth::{generate_session_token, hash_password, hash_session_token, verify_password, SESSION_TTL_DAYS};
+use crate::auth::{
+    SESSION_TTL_DAYS, generate_session_token, hash_password, hash_session_token, verify_password,
+};
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -286,7 +288,8 @@ impl Storage {
 
     pub fn list_host_overrides(&self) -> Result<Vec<HostAlarmOverride>, StorageError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare("SELECT host, policy_json FROM host_overrides ORDER BY host")?;
+        let mut stmt =
+            conn.prepare("SELECT host, policy_json FROM host_overrides ORDER BY host")?;
         let rows = stmt.query_map([], |r| {
             let host: String = r.get(0)?;
             let json: String = r.get(1)?;
@@ -539,11 +542,10 @@ impl Storage {
         let new_role = req.role.unwrap_or(existing.role);
         // Protect last admin invariant
         if existing.role == UserRole::Admin && new_role != UserRole::Admin {
-            let admin_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin'",
-                [],
-                |r| r.get(0),
-            )?;
+            let admin_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM users WHERE role = 'admin'", [], |r| {
+                    r.get(0)
+                })?;
             if admin_count <= 1 {
                 return Err(StorageError::Conflict(
                     "cannot demote the last remaining admin user".into(),
@@ -612,11 +614,10 @@ impl Storage {
             return Err(StorageError::NotFound(format!("user id {id}")));
         };
         if role_str == "admin" {
-            let admin_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin'",
-                [],
-                |r| r.get(0),
-            )?;
+            let admin_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM users WHERE role = 'admin'", [], |r| {
+                    r.get(0)
+                })?;
             if admin_count <= 1 {
                 return Err(StorageError::Conflict(
                     "cannot delete the last remaining admin user".into(),
@@ -999,7 +1000,8 @@ impl Storage {
                     raw.push(r?);
                 }
             }
-            "gpu_temp_c" | "gpu_hotspot_temp_c" | "gpu_util_pct" | "gpu_vram_pct" | "gpu_power_watts" => {
+            "gpu_temp_c" | "gpu_hotspot_temp_c" | "gpu_util_pct" | "gpu_vram_pct"
+            | "gpu_power_watts" => {
                 let col = match metric {
                     "gpu_temp_c" => "temp_c",
                     "gpu_hotspot_temp_c" => "hotspot_temp_c",
@@ -1291,7 +1293,10 @@ impl Storage {
         })
     }
 
-    pub fn list_active_silences(&self, now: DateTime<Utc>) -> Result<Vec<SilenceRecord>, StorageError> {
+    pub fn list_active_silences(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<SilenceRecord>, StorageError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT id, host, kind, reason, created_by, starts_at, ends_at

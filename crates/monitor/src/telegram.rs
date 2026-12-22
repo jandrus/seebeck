@@ -61,7 +61,10 @@ impl AlertNotifier for TelegramNotifier {
         let link = if cfg.dashboard_url.is_empty() {
             String::new()
         } else {
-            format!("\n<a href=\"{}\">Open Seebeck Dashboard</a>", escape_html(&cfg.dashboard_url))
+            format!(
+                "\n<a href=\"{}\">Open Seebeck Dashboard</a>",
+                escape_html(&cfg.dashboard_url)
+            )
         };
         let html = format!(
             "<b>✅ Seebeck Test Notification</b>\nTelegram alerting is connected and ready.{link}"

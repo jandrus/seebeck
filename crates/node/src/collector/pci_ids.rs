@@ -73,7 +73,8 @@ impl PciIdDb {
                     let dev_id = rest[..4].to_ascii_lowercase();
                     let name = rest[4..].trim();
                     if !name.is_empty() {
-                        db.devices.insert((v.clone(), dev_id.clone()), name.to_string());
+                        db.devices
+                            .insert((v.clone(), dev_id.clone()), name.to_string());
                         current_device = Some(dev_id);
                     }
                 }
@@ -106,9 +107,7 @@ impl PciIdDb {
                 return Some(clean_pci_gpu_name(name));
             }
         }
-        self.devices
-            .get(&(v, d))
-            .map(|n| clean_pci_gpu_name(n))
+        self.devices.get(&(v, d)).map(|n| clean_pci_gpu_name(n))
     }
 }
 

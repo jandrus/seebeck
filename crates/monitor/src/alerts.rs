@@ -206,12 +206,9 @@ impl AlertEngine {
                 if let Some(t) = gpu.temp_c {
                     let fp = format!("{host}::gpu:{}:temp", gpu.index);
                     let already_firing = firing_map.contains_key(&fp);
-                    if let Some((sev, thr)) = eval_threshold(
-                        t,
-                        &policy.gpu_temp,
-                        policy.hysteresis_c,
-                        already_firing,
-                    ) {
+                    if let Some((sev, thr)) =
+                        eval_threshold(t, &policy.gpu_temp, policy.hysteresis_c, already_firing)
+                    {
                         active_candidates.push(CandidateBreach {
                             fingerprint: fp,
                             host: host.clone(),
@@ -347,10 +344,7 @@ impl AlertEngine {
                         metric: format!("sensor_error.{}", err.code),
                         value: None,
                         threshold: None,
-                        message: format!(
-                            "Sensor error on {host} [{}]: {}",
-                            err.code, err.message
-                        ),
+                        message: format!("Sensor error on {host} [{}]: {}", err.code, err.message),
                         for_sec: policy.sensor_error_for_sec,
                     });
                 }
@@ -361,11 +355,8 @@ impl AlertEngine {
                 if let Some(expected_gpus) = node.baseline_gpu_count {
                     let current = snap.gpus.len() as u32;
                     if current < expected_gpus {
-                        let current_uuids: HashSet<&str> = snap
-                            .gpus
-                            .iter()
-                            .filter_map(|g| g.uuid.as_deref())
-                            .collect();
+                        let current_uuids: HashSet<&str> =
+                            snap.gpus.iter().filter_map(|g| g.uuid.as_deref()).collect();
                         let missing: Vec<&str> = node
                             .baseline_gpu_uuids
                             .iter()
@@ -500,10 +491,7 @@ fn check_offline(
     if node.consecutive_failures >= policy.offline_after_failures
         || failed_sec >= policy.offline_after_sec
     {
-        let reason = node
-            .last_error
-            .as_deref()
-            .unwrap_or("node unreachable");
+        let reason = node.last_error.as_deref().unwrap_or("node unreachable");
         Some(CandidateBreach {
             fingerprint: format!("{}::host_offline", node.config.name),
             host: node.config.name.clone(),
@@ -533,7 +521,11 @@ fn eval_threshold(
     if !pair.enabled {
         return None;
     }
-    let margin = if already_firing { hysteresis.max(0.0) } else { 0.0 };
+    let margin = if already_firing {
+        hysteresis.max(0.0)
+    } else {
+        0.0
+    };
     if value >= (pair.crit - margin) {
         Some((AlertSeverity::Critical, pair.crit))
     } else if value >= (pair.warn - margin) {

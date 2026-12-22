@@ -144,21 +144,9 @@ pub struct NodeSummary {
 
 impl From<&NodeSnapshot> for NodeSummary {
     fn from(s: &NodeSnapshot) -> Self {
-        let max_gpu_temp_c = s
-            .gpus
-            .iter()
-            .filter_map(|g| g.temp_c)
-            .reduce(f64::max);
-        let max_gpu_util_pct = s
-            .gpus
-            .iter()
-            .filter_map(|g| g.util_pct)
-            .reduce(f64::max);
-        let max_vram_pct = s
-            .gpus
-            .iter()
-            .filter_map(|g| g.vram_pct)
-            .reduce(f64::max);
+        let max_gpu_temp_c = s.gpus.iter().filter_map(|g| g.temp_c).reduce(f64::max);
+        let max_gpu_util_pct = s.gpus.iter().filter_map(|g| g.util_pct).reduce(f64::max);
+        let max_vram_pct = s.gpus.iter().filter_map(|g| g.vram_pct).reduce(f64::max);
 
         Self {
             schema_version: s.schema_version,

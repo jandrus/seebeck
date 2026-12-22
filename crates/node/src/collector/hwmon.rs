@@ -234,7 +234,10 @@ fn pick_primary_cpu_temp(sensors: &[TempSensorReading]) -> (Option<f64>, Option<
         if !matched.is_empty() {
             matched.sort_by(|a, b| b.temp_c.total_cmp(&a.temp_c));
             let best = matched[0];
-            return (Some(best.temp_c), Some(format!("{}/{}", best.chip, best.label)));
+            return (
+                Some(best.temp_c),
+                Some(format!("{}/{}", best.chip, best.label)),
+            );
         }
     }
 
@@ -242,7 +245,10 @@ fn pick_primary_cpu_temp(sensors: &[TempSensorReading]) -> (Option<f64>, Option<
         .iter()
         .max_by(|a, b| a.temp_c.total_cmp(&b.temp_c))
         .expect("sensors checked non-empty");
-    (Some(best.temp_c), Some(format!("{}/{}", best.chip, best.label)))
+    (
+        Some(best.temp_c),
+        Some(format!("{}/{}", best.chip, best.label)),
+    )
 }
 
 pub fn parse_millidegrees(path: &Path) -> Result<f64, String> {
