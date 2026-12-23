@@ -19,8 +19,10 @@ seebeck status                # all machines, problems first
 seebeck hosts                 # one line for each machine
 seebeck host rig-01           # everything about one machine
 seebeck gpus --vendor amd     # all GPUs, or those of one vendor or host
+seebeck disks --host rig-01   # local disks and NVMe drives
 seebeck alerts --state all    # open and past alerts
 seebeck history rig-01 --metric gpu_temp_c --gpu 0 --window 1h
+seebeck history rig-01 --metric disk_used_pct --disk /data --window 7d
 seebeck check                 # state as an exit code
 seebeck doctor                # is Seebeck itself set up and working?
 seebeck schema                # JSON Schema of every answer (Draft 2020-12)
@@ -28,7 +30,9 @@ seebeck schema                # JSON Schema of every answer (Draft 2020-12)
 
 Add `--json` to get JSON on standard output. Messages for people go to standard error.
 
-`history` knows these metrics: `cpu_temp_c`, `cpu_pct`, `mem_pct`, `latency_ms`, `gpu_temp_c`, `gpu_hotspot_temp_c`, `gpu_util_pct`, `gpu_vram_pct`, `gpu_power_watts`. The window is a number with `m`, `h` or `d`, up to 90 days.
+`history` knows these metrics: `cpu_temp_c`, `cpu_pct`, `mem_pct`, `latency_ms`, `gpu_temp_c`, `gpu_hotspot_temp_c`, `gpu_util_pct`, `gpu_vram_pct`, `gpu_power_watts`, `disk_used_pct`, `disk_inodes_pct`, `nvme_temp_c`. For the last three, `--disk` takes a path, a drive name such as `nvme0`, or an id. An alert about a disk or a GPU carries that id as `device_id`. The window is a number with `m`, `h` or `d`, up to 90 days.
+
+A machine without `filesystems` in an answer has not reported its disks, for example because its node is older. That does not mean it has none. `complete: false` means that a disk may be missing from the list.
 
 ## Exit codes
 
@@ -61,10 +65,10 @@ fi
 | Tool | Answers |
 |---|---|
 | `get_fleet_summary` | How are all machines? Problems come first |
-| `inspect_host` | What is the state of this machine? |
+| `inspect_host` | What is the state of this machine, with its GPUs and disks? |
 | `list_alerts` | Which alerts are open or have ended? |
 | `query_metric_history` | How did a value change over time? |
-| `compare_hosts` | Which machines or GPUs are the hottest or busiest? |
+| `compare_hosts` | Which machines are the hottest, busiest or fullest? |
 | `search_sensors` | Which CPUs or GPUs match these conditions? |
 
 All six are marked as read-only (`readOnlyHint: true`).
@@ -88,6 +92,7 @@ The monitor answers on its web address:
 | `GET /api/v1/hosts`, `GET /api/v1/hosts/{host}` | machines, one machine |
 | `GET /api/v1/hosts/{host}/history` | history of one value |
 | `GET /api/v1/gpus` | all GPUs |
+| `GET /api/v1/disks` | local disks and NVMe drives of all machines, or of one with `?host=` |
 | `GET /api/v1/alerts?state=firing` | open alerts |
 | `GET /api/v1/health` | state of the monitor itself, 503 when it is not monitoring |
 | `GET /llms.txt` | instructions for agents |

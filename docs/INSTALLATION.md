@@ -70,6 +70,10 @@ Both setup commands ask questions. With `--non-interactive` they ask nothing and
 
 **Who can read a node.** `--allow-from` takes the monitor's address, or networks such as `10.0.2.0/24`. The node itself refuses everyone else. Without it, anyone who can reach the port can read the hardware data. `--allow-from any` removes an earlier limit. In every case a node answers only HTTP `GET` and `HEAD`, and refuses all other requests.
 
+**What a node shows.** The hardware, its readings, and the paths where local disks are mounted. Names of users are cut out of these paths, so a home folder reads `/home/…`. Whoever may read the node can read this.
+
+**What the node may read.** The system service sees `/home`, but only for reading, because `/home` is often a disk of its own. `/root` stays hidden. If you do not want that, run `sudo systemctl edit seebeck-node` and add `ProtectHome=true` under `[Service]`. A separate `/home` is then no longer watched. If the monitor already knew it, choose **Accept hardware** for that machine, or it is reported as not mounted.
+
 **Who can see the dashboard.** At first, anyone who can reach the web page can look at it without an account. Only signed-in users with the right permission can change something. To require an account for looking too, open **Users** and switch off **Anyone on the network may view the dashboard without signing in**.
 
 **Encryption.** The web page is plain HTTP, so on a network you do not trust, passwords can be read in transit. Bind the monitor to `127.0.0.1:8080` and put a reverse proxy with TLS in front of it, such as Caddy or nginx. Sign-in attempts are limited per client address, and behind a proxy all clients share one address, so someone guessing passwords can slow down sign-in for everybody.
@@ -88,6 +92,8 @@ To notice a dead machine, ask from another system, such as Nagios or an uptime c
 ## Upgrade from v0.1.0
 
 Upgrade the nodes and the monitor. The first start of the new monitor converts the database and keeps the old one next to it as `monitor.db.v1-backup`. If v0.1.0 left the database owned by root, run `sudo seebeck setup` once to repair that.
+
+You can upgrade the monitor first and the nodes later. Until a node is upgraded, the page says that its disks are not reported. An older monitor cannot open the converted database.
 
 ## Packages and the installer
 
@@ -128,7 +134,7 @@ Limits, alerts, machines and users are set on the web page and stored in the dat
 |---|---|---|
 | File | `/etc/seebeck/node.toml` | `/etc/seebeck/monitor.toml` |
 | Listens on | `0.0.0.0:9110` | `0.0.0.0:8080` |
-| Reads every | 5 seconds | 10 seconds |
+| Reads every | 5 seconds, disks every 30 seconds | 10 seconds |
 | Stores | nothing | `/var/lib/seebeck/monitor.db` (SQLite in WAL mode) |
 | Keeps readings for | | 30 days (`raw_retention_days`) |
 | Keeps ended alerts for | | 365 days (`alert_retention_days`) |

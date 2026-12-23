@@ -5,6 +5,7 @@ Seebeck compares every new reading with your limits. It sends alerts by Telegram
 - [Telegram](#telegram)
 - [Email](#email)
 - [Limits](#limits)
+- [Disks](#disks)
 - [When an alert starts and ends](#when-an-alert-starts-and-ends)
 
 ## Telegram
@@ -46,6 +47,9 @@ Change them under **Settings → Alarms**, for all machines or for a single one.
 | CPU use | 90 % | 98 % | 300 s | on |
 | Memory use | 85 % | 95 % | 120 s | on |
 | GPU memory (VRAM) use | 90 % | 98 % | 120 s | on |
+| Disk space | 90 %, and at most 50 GiB free | 95 %, and at most 20 GiB free | 60 s | on |
+| Disk inodes | 90 % | 95 % | 60 s | on |
+| NVMe temperature | 70 °C | 80 °C | 120 s | on |
 | GPU use high | 95 % | 99 % | 600 s | off |
 | GPU unexpectedly idle | below 5 % | | 1800 s | off |
 
@@ -56,15 +60,25 @@ Seebeck also reports problems with the machines themselves. All of these are on 
 | Host offline | 3 requests failed, or nothing was heard for 60 s |
 | Stale readings | the machine answers, but its readings are older than 90 s, or it takes longer than 2500 ms to answer |
 | Sensor errors | a sensor fails for 60 s |
-| Missing hardware | a GPU or CPU temperature sensor that was seen before is gone |
+| Missing hardware | a GPU, NVMe drive or CPU temperature sensor that was seen before is gone |
+| Disk not mounted | a local file system that was mounted before is gone for 120 s |
 | Clock differs | the clock of the machine differs by more than 300 s |
 
-If you removed a GPU on purpose, choose **Accept hardware** for that machine under **Settings → Hosts**.
+If you removed a GPU or a disk on purpose, choose **Accept hardware** for that machine under **Settings → Hosts**.
+
+## Disks
+
+- **Two conditions for disk space.** A level is reached at its percentage, but only when no more than the given space is free as well. A disk of 20 TiB that is 95 % full still has 1 TiB free, and nobody needs to get up for that. The message names the percentage that counts for this disk. Set both sizes to 0 to use the percentage alone.
+- **Inodes** limit the number of files. Very many small files can fill a disk that still has free space. FAT and Btrfs have no such limit.
+- **USB sticks** and disks that were mounted read-only from the start are shown, but they do not raise alerts.
+- **The critical temperature of the NVMe drive itself** stands next to its reading, for comparison. Only your limits decide.
+- Disks are read every 30 seconds, so an alert can come up to a minute later than its time in the table.
+- Network drives are never watched. [Which disks count](../README.md#how-it-works) is in the README, under "Which values are read".
 
 ## When an alert starts and ends
 
 - **Start:** the reading must stay above the limit for the time in the table. Warning and critical are timed separately.
 - **Worse:** a warning that becomes critical sends a new message at once.
 - **Reminder:** while an alert is open, you get a reminder every 60 minutes. You can change the time or switch it off.
-- **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. Missing data never ends an alert.
+- **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. For a disk whose limit is close to 100 %, less is enough. Missing data never ends an alert.
 - **Silence:** on the **Alerts** page you can silence one machine or all of them, for one condition or every condition, for a number of minutes. Silenced alerts are recorded but not sent.

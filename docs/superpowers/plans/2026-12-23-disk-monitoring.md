@@ -348,6 +348,8 @@ Total: about 4,500 lines in about 45 files.
 
 ---
 
+**State, 2026-12-23:** steps 1 to 10 are built on the branch `disks`. Still open is the part of step 5 that needs a virtual machine: the real system service with a separate `/home`, Btrfs, LVM, LUKS, RAID, a dead NFS server, and a drive that is pulled out. `scripts/test-disks-vm.sh` will be written together with that machine. One addition to the contract of section 7: alerts carry `device_id`, because two private folders can both be shown as `/home/…`.
+
 ## What could still go wrong
 
 | Risk | Answer |
