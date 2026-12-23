@@ -145,6 +145,92 @@ impl GpuMetrics {
     }
 }
 
+/// One look at the local file systems. Network drives are never part of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesystemScan {
+    /// Node clock when this scan began. The same scan can be in several snapshots.
+    #[schemars(with = "DateTime")]
+    pub taken_at: Timestamp,
+    /// How often the node looks.
+    pub interval_sec: u64,
+    /// Whether this is every file system. If not, one that is not listed may still exist.
+    pub complete: bool,
+    pub items: Vec<Filesystem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Filesystem {
+    pub id: String,
+    /// Whether `id` was made from the path, because no lasting identity was found.
+    pub temporary_id: bool,
+    /// Where it is mounted. User names are cut out.
+    pub path: String,
+    /// Tells two paths apart that look the same after names were cut out.
+    pub path_key: String,
+    pub fs_type: String,
+    pub read_only: bool,
+    pub removable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+    /// What programs without root can still write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// Share of `used_bytes + free_bytes`, not rounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_pct: Option<f64>,
+    /// Absent for file systems without a fixed number of inodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inodes_used_pct: Option<f64>,
+}
+
+impl Filesystem {
+    /// The same file system with every measurement removed.
+    pub fn without_readings(mut self) -> Self {
+        self.total_bytes = None;
+        self.used_bytes = None;
+        self.free_bytes = None;
+        self.used_pct = None;
+        self.inodes_used_pct = None;
+        self
+    }
+}
+
+/// One look at the NVMe drives inside this machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NvmeScan {
+    /// Node clock when this scan began. The same scan can be in several snapshots.
+    #[schemars(with = "DateTime")]
+    pub taken_at: Timestamp,
+    /// How often the node looks.
+    pub interval_sec: u64,
+    /// Whether this is every drive. If not, one that is not listed may still exist.
+    pub complete: bool,
+    pub items: Vec<NvmeDrive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NvmeDrive {
+    pub id: String,
+    /// The kernel's name, such as "nvme0". It can change at the next start.
+    pub name: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    /// The critical temperature the drive reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crit_c: Option<f64>,
+}
+
+impl NvmeDrive {
+    /// The same drive with every measurement removed.
+    pub fn without_readings(mut self) -> Self {
+        self.temp_c = None;
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeSnapshot {
     pub schema_version: u32,
@@ -153,7 +239,8 @@ pub struct NodeSnapshot {
     pub os_pretty: String,
     pub kernel: String,
     pub uptime_sec: u64,
-    /// Node clock when the newest reading was taken. It stops advancing if sampling stops.
+    /// Node clock when the newest CPU, memory or GPU reading was taken. It stops advancing
+    /// if sampling stops. Disks have their own times.
     #[schemars(with = "DateTime")]
     pub collected_at: Timestamp,
     /// How often this node samples its sensors.
@@ -162,6 +249,12 @@ pub struct NodeSnapshot {
     pub cpu: CpuMetrics,
     pub memory: MemoryMetrics,
     pub gpus: Vec<GpuMetrics>,
+    /// Absent if nothing is known: an older node, no scan yet, or not supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filesystems: Option<FilesystemScan>,
+    /// Absent if nothing is known: an older node, no scan yet, or not supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvme: Option<NvmeScan>,
     /// Reads that should have worked and failed.
     #[serde(default)]
     pub sensor_errors: Vec<SensorError>,
@@ -187,7 +280,28 @@ pub struct NodeSummary {
     pub max_gpu_temp_c: Option<f64>,
     pub max_gpu_util_pct: Option<f64>,
     pub max_vram_pct: Option<f64>,
+    /// Of the file systems that are not removable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_disk_used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nvme_temp_c: Option<f64>,
     pub sensor_error_count: usize,
+}
+
+impl NodeSnapshot {
+    /// How full the fullest file system is, without removable ones.
+    pub fn max_disk_used_pct(&self) -> Option<f64> {
+        let disks = self.filesystems.iter().flat_map(|s| &s.items);
+        disks
+            .filter(|f| !f.removable)
+            .filter_map(|f| f.used_pct)
+            .reduce(f64::max)
+    }
+
+    pub fn max_nvme_temp_c(&self) -> Option<f64> {
+        let drives = self.nvme.iter().flat_map(|s| &s.items);
+        drives.filter_map(|d| d.temp_c).reduce(f64::max)
+    }
 }
 
 impl From<&NodeSnapshot> for NodeSummary {
@@ -211,6 +325,8 @@ impl From<&NodeSnapshot> for NodeSummary {
             max_gpu_temp_c,
             max_gpu_util_pct,
             max_vram_pct,
+            max_disk_used_pct: s.max_disk_used_pct(),
+            max_nvme_temp_c: s.max_nvme_temp_c(),
             sensor_error_count: s.sensor_errors.len(),
         }
     }
@@ -218,7 +334,7 @@ impl From<&NodeSnapshot> for NodeSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeHealth {
-    /// "starting", "ok", "degraded" (a GPU source stalled) or "stalled".
+    /// "starting", "ok", "degraded" (a GPU or disk source stalled) or "stalled".
     pub status: String,
     pub version: String,
     pub ready: bool,

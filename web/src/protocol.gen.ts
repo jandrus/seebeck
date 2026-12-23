@@ -233,6 +233,38 @@ export interface EmailSettingsView {
   username: string;
 }
 
+export interface Filesystem {
+  /** What programs without root can still write. */
+  free_bytes?: number | null;
+  fs_type: string;
+  id: string;
+  /** Absent for file systems without a fixed number of inodes. */
+  inodes_used_pct?: number | null;
+  /** Where it is mounted. User names are cut out. */
+  path: string;
+  /** Tells two paths apart that look the same after names were cut out. */
+  path_key: string;
+  read_only: boolean;
+  removable: boolean;
+  /** Whether `id` was made from the path, because no lasting identity was found. */
+  temporary_id: boolean;
+  total_bytes?: number | null;
+  used_bytes?: number | null;
+  /** Share of `used_bytes + free_bytes`, not rounded. */
+  used_pct?: number | null;
+}
+
+/** One look at the local file systems. Network drives are never part of it. */
+export interface FilesystemScan {
+  /** Whether this is every file system. If not, one that is not listed may still exist. */
+  complete: boolean;
+  /** How often the node looks. */
+  interval_sec: number;
+  items: Filesystem[];
+  /** Node clock when this scan began. The same scan can be in several snapshots. */
+  taken_at: string;
+}
+
 export interface FleetCounts {
   amd_gpus: number;
   disabled_hosts: number;
@@ -498,21 +530,26 @@ export interface NodeHealth {
   ready: boolean;
   sensor_error_count: number;
   snapshot_age_sec: number | null;
-  /** "starting", "ok", "degraded" (a GPU source stalled) or "stalled". */
+  /** "starting", "ok", "degraded" (a GPU or disk source stalled) or "stalled". */
   status: string;
   uptime_sec: number;
   version: string;
 }
 
 export interface NodeSnapshot {
-  /** Node clock when the newest reading was taken. It stops advancing if sampling stops. */
+  /** Node clock when the newest CPU, memory or GPU reading was taken. It stops advancing
+   * if sampling stops. Disks have their own times. */
   collected_at: string;
   cpu: CpuMetrics;
+  /** Absent if nothing is known: an older node, no scan yet, or not supported. */
+  filesystems?: FilesystemScan | null;
   gpus: GpuMetrics[];
   hostname: string;
   kernel: string;
   memory: MemoryMetrics;
   node_version: string;
+  /** Absent if nothing is known: an older node, no scan yet, or not supported. */
+  nvme?: NvmeScan | null;
   os_pretty: string;
   /** How often this node samples its sensors. */
   sample_interval_sec?: number | null;
@@ -532,14 +569,38 @@ export interface NodeSummary {
   cpu_vendor: CpuVendor;
   gpu_count: number;
   hostname: string;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c: number | null;
   max_gpu_util_pct: number | null;
+  max_nvme_temp_c?: number | null;
   max_vram_pct: number | null;
   mem_total_bytes: number;
   mem_usage_pct: number;
   mem_used_bytes: number;
   schema_version: number;
   sensor_error_count: number;
+}
+
+export interface NvmeDrive {
+  /** The critical temperature the drive reports. */
+  crit_c?: number | null;
+  id: string;
+  model: string;
+  /** The kernel's name, such as "nvme0". It can change at the next start. */
+  name: string;
+  temp_c?: number | null;
+}
+
+/** One look at the NVMe drives inside this machine. */
+export interface NvmeScan {
+  /** Whether this is every drive. If not, one that is not listed may still exist. */
+  complete: boolean;
+  /** How often the node looks. */
+  interval_sec: number;
+  items: NvmeDrive[];
+  /** Node clock when this scan began. The same scan can be in several snapshots. */
+  taken_at: string;
 }
 
 export interface ProbeNodeRequest {

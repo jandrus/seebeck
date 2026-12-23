@@ -379,6 +379,8 @@ pub fn snapshot(host: &str, at: Timestamp) -> NodeSnapshot {
             usage_pct: 50.0,
         },
         gpus: vec![gpu(0), gpu(1)],
+        filesystems: None,
+        nvme: None,
         sensor_errors: vec![],
         unsupported: vec![],
     }

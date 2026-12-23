@@ -246,6 +246,8 @@ pub fn assemble(
         cpu: host.cpu,
         memory: host.memory,
         gpus,
+        filesystems: None,
+        nvme: None,
         sensor_errors,
         unsupported,
     }
