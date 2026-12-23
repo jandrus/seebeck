@@ -8,7 +8,7 @@
 
 **Approach:** the node gets two new sources, each on its own thread like the GPU drivers. The monitor remembers disks the way it remembers GPUs, and gives them samples, limits and alerts. No new package: `rustix` and `sha2` are already in `Cargo.lock`.
 
-**State:** planned by two models, combined, checked against the code and kernel source, and reviewed once. Nothing is built. The last section lists what the review changed.
+**State:** planned by two models, combined, checked against the code and kernel source, and reviewed. The owner approved it on 2026-12-23. The last section lists what the review changed.
 
 ## Rules that hold in every step
 
@@ -149,7 +149,7 @@ InaccessiblePaths=-/root -/run/user
 
 Tried here as a service of an ordinary user: `/home` is visible, `/root` and `/run/user` are hidden. Not yet tried with the real service and a separate `/home`.
 
-Cost: if somebody takes over the node, they could read those files in home folders that every user of the machine may read. **This is the owner's decision.** If the answer is no, the unit stays as it is. The walk in section 1 then ends at systemd's empty folder (`/systemd/inaccessible/dir`), and `doctor` reports the disk as "hidden from the service".
+Cost: if somebody takes over the node, they could read those files in home folders that every user of the machine may read. The owner accepted this. Whoever sets `ProtectHome=true` again gets the walk of section 1 ending at systemd's empty folder (`/systemd/inaccessible/dir`), and `doctor` reports the disk as "hidden from the service".
 
 ### 7. Contract
 
@@ -304,9 +304,9 @@ Sizes are rough and include tests. All steps go on the local branch `disks`.
 
 ### Step 5: Sampling, node output and the service (about 450 lines)
 
-- `sampler.rs`: a slot, an interval and a "now reading" note for each source. `http.rs`: `/metrics`, `/llms.txt`. `packaging/systemd/seebeck-node.service` as decided.
+- `sampler.rs`: a slot, an interval and a "now reading" note for each source. `http.rs`: `/metrics`, `/llms.txt`. `packaging/systemd/seebeck-node.service` as in section 6.
 - **Tests first:** a file system read that never returns leaves CPU, GPU, NVMe and `/health` working, the known disks stay listed without values, `complete` is false and `taken_at` does not change; the same for NVMe; a hang at the very first read does not delay the start; a 30 second source is not called stalled after 15 seconds; the error names the path.
-- **Then for real, before going on** (`scripts/test-disks-vm.sh`, needs QEMU): Btrfs, LVM, LUKS, RAID, folders with ACLs, a separate `/home` with the real service file, an emulated NVMe drive that is pulled out, an NFS server that dies while the node runs, and an NFS share mounted over a folder above a local disk.
+- **Then for real, before going on** (`scripts/test-disks-vm.sh`, on the owner's computer that has QEMU): Btrfs, LVM, LUKS, RAID, folders with ACLs, a separate `/home` with the real service file, an emulated NVMe drive that is pulled out, an NFS server that dies while the node runs, and an NFS share mounted over a folder above a local disk.
 - On this machine, without root: compare raw counts with `stat -f` for `/` and `/boot/efi`, and run the node under `strace -f` to show that no call names one of the three NFS mounts.
 
 ### Step 6: Storage and history on the monitor (about 500 lines)
@@ -352,12 +352,12 @@ Total: about 4,500 lines in about 45 files.
 | Reading the temperature keeps a laptop's drive from its deepest sleep | One command in 30 seconds. Not measured |
 | An NFS `/home` whose server is dead can block systemd itself when the service starts | True today as well. Test in step 5 |
 
-## Decisions for the owner
+## Decided by the owner on 2026-12-23
 
-1. **May the node look at `/home`?** Recommended: yes, read-only (section 6).
-2. **Warn when a disk is no longer mounted?** Recommended: yes, as a warning that can be switched off for each machine. It tells when a data disk fails to mount, but it also fires for a backup disk that is mounted only at night.
-3. **Leave out ZFS, bcachefs and `ntfs-3g` at first?** Recommended: yes, and say so in the README.
-4. **Install QEMU for the tests in step 5?** Recommended: yes. Otherwise Btrfs, LVM, LUKS, RAID, the dead NFS server and the changed service are tested only with made-up files.
+1. The node may see `/home`, read-only (section 6).
+2. A disk that is no longer mounted raises a warning, with a switch for each machine. It also fires for a backup disk that is mounted only at night, and `docs/ALERTS.md` says so.
+3. ZFS, bcachefs and `ntfs-3g` are left out at first, and the README says so.
+4. The tests in a virtual machine run on another computer of the owner, which has QEMU.
 
 ## What the review changed
 
@@ -369,5 +369,5 @@ Two models reviewed the first version. Both said it can be followed after these 
 - *Apple's NVMe drives report `apple`.* The kernel source says `.name = "apple-nvme"`, and `transport` prints that name.
 - *Allow ZFS and bcachefs folders anywhere on the way.* Only for `/`. Elsewhere it cannot be shown that they are local.
 - *Changed limits should reset the waiting time and the margin.* Every existing limit works as described here. If that changes, it should change for all of them.
-- *Warn about unmounted disks only if asked for.* Left to the owner, decision 2.
+- *Warn about unmounted disks only if asked for.* The owner wants it on.
 - *Leave out F2FS and ext4 because they may have a second device.* That would leave out most Linux machines for a very rare case. Listed under what could go wrong.
