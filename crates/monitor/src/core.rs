@@ -163,7 +163,7 @@ impl MonitorCore {
                 Ok(r) => self
                     .storage
                     .record_poll_success(id, &r.snapshot, r.latency_ms, now)
-                    .map(|new| match new {
+                    .map(|recorded| match recorded.new_sample {
                         true => PollOutcome::NewSample,
                         false => PollOutcome::SameSample,
                     }),
@@ -435,7 +435,9 @@ impl MonitorCore {
     }
 
     pub fn reset_node_baseline(&self, id: i64) -> Result<(), StorageError> {
-        self.storage.reset_node_baseline(id)
+        self.storage.reset_node_baseline(id)?;
+        self.poll_soon.notify_one();
+        Ok(())
     }
 
     pub fn list_alerts(

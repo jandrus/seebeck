@@ -6,6 +6,7 @@ use seebeck_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::disks::{self, KnownDisk, NewScans};
 use super::{
     Result, Storage, StorageError, db_time, is_unique_violation, load_policy, opt_dt, parse_dt,
 };
@@ -82,11 +83,21 @@ fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) {
     }
 }
 
+/// What a successful poll has brought.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// CPU, memory and GPU readings that were not seen before.
+    pub new_sample: bool,
+    pub new_scans: NewScans,
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeRuntime {
     pub config: NodeConfigEntry,
     pub baseline_gpus: Vec<BaselineGpu>,
     pub baseline_has_cpu_temp: bool,
+    /// Every disk this host has had, as long as something refers to it.
+    pub disks: Vec<KnownDisk>,
     /// When a poll last succeeded.
     pub last_seen_at: Option<Timestamp>,
     pub last_latency_ms: Option<u64>,
@@ -187,30 +198,41 @@ impl Storage {
              FROM nodes ORDER BY name"
         ))?;
         let rows = stmt.query_map([], map_runtime)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut nodes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut disks = disks::list(&conn, None)?;
+        for node in &mut nodes {
+            node.disks = disks.remove(&node.config.id).unwrap_or_default();
+        }
+        Ok(nodes)
     }
 
-    /// Records a successful poll in one transaction, and returns whether it brought a
-    /// new sample. Seeing the same sample again changes nothing but the poll time.
+    /// Records a successful poll in one transaction, and returns what was new in it.
+    /// Seeing the same readings again changes nothing but the poll time.
     pub fn record_poll_success(
         &self,
         node_id: i64,
         snap: &NodeSnapshot,
         latency_ms: u64,
         now: Timestamp,
-    ) -> Result<bool> {
+    ) -> Result<Recorded> {
+        let snap = &disks::without_doubles(snap.clone());
         self.transaction(|tx| {
             let collected_at = db_time(snap.collected_at);
-            let node: Option<(Option<String>, String)> = tx
+            let node: Option<(Option<String>, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT last_collected_at, baseline_gpus_json FROM nodes WHERE id = ?1",
+                    "SELECT last_collected_at, baseline_gpus_json, latest_snapshot_json
+                     FROM nodes WHERE id = ?1",
                     params![node_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             // Deleted while it was being polled.
-            let Some((previous, baseline_json)) = node else {
-                return Ok(false);
+            let Some((previous, baseline_json, stored)) = node else {
+                return Ok(Recorded::default());
+            };
+            let recorded = Recorded {
+                new_sample: previous.as_deref() != Some(collected_at.as_str()),
+                new_scans: NewScans::since(stored.as_deref(), snap),
             };
             tx.execute(
                 "UPDATE nodes SET last_seen_at = ?1, last_latency_ms = ?2,
@@ -219,8 +241,16 @@ impl Storage {
                  WHERE id = ?3",
                 params![db_time(now), latency_ms as i64, node_id],
             )?;
-            if previous.as_deref() == Some(collected_at.as_str()) {
-                return Ok(false);
+            // Disks have their own time, so a new look at them says nothing about the rest.
+            disks::record(tx, node_id, snap, recorded.new_scans, now)?;
+            if !recorded.new_sample {
+                if recorded.new_scans.any() {
+                    tx.execute(
+                        "UPDATE nodes SET latest_snapshot_json = ?1 WHERE id = ?2",
+                        params![serde_json::to_string(snap)?, node_id],
+                    )?;
+                }
+                return Ok(recorded);
             }
 
             let mut baseline: Vec<BaselineGpu> =
@@ -246,7 +276,7 @@ impl Storage {
                 ],
             )?;
             insert_samples(tx, node_id, snap, &baseline, latency_ms, now)?;
-            Ok(true)
+            Ok(recorded)
         })
     }
 
@@ -282,6 +312,7 @@ impl Storage {
             if let Some(s) = &snapshot {
                 extend_baseline(&mut baseline, &s.gpus);
                 has_cpu_temp = s.cpu.temp_c.is_some();
+                disks::accept(tx, node_id, s)?;
             }
             tx.execute(
                 "UPDATE nodes SET baseline_gpus_json = ?1, baseline_has_cpu_temp = ?2
@@ -513,6 +544,7 @@ fn map_runtime(r: &Row<'_>) -> rusqlite::Result<NodeRuntime> {
         config: map_config(r)?,
         baseline_gpus: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
         baseline_has_cpu_temp: r.get(9)?,
+        disks: Vec::new(),
         last_seen_at: opt_dt(r.get(10)?),
         last_latency_ms: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u64),
         consecutive_failures: r.get(12)?,

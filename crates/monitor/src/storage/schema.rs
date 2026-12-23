@@ -6,7 +6,7 @@ use std::path::Path;
 use super::StorageError;
 use super::nodes::BaselineGpu;
 
-pub const CURRENT_VERSION: u32 = 3;
+pub const CURRENT_VERSION: u32 = 4;
 
 /// Tables that did not change since version 1.
 const UNCHANGED: &str = "
@@ -174,6 +174,38 @@ ALTER TABLE alerts DROP COLUMN last_notified_at;
 ALTER TABLE notifications ADD COLUMN channel TEXT NOT NULL DEFAULT 'telegram';
 ";
 
+/// Version 4 knows disks. A sample needs little space, because it refers to its disk by
+/// number.
+const V4_CHANGES: &str = "
+-- Every disk a host has had. Keeps the name for the history after a disk is gone.
+CREATE TABLE disks (
+    id INTEGER PRIMARY KEY,
+    node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('filesystem', 'nvme')),
+    disk_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    path_key TEXT,
+    remembered INTEGER NOT NULL,
+    UNIQUE (node_id, disk_id)
+);
+CREATE TABLE filesystem_samples (
+    disk INTEGER NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL,
+    used_pct REAL NOT NULL,
+    inodes_used_pct REAL,
+    PRIMARY KEY (disk, ts)
+) WITHOUT ROWID;
+CREATE INDEX idx_filesystem_samples_ts ON filesystem_samples(ts);
+CREATE TABLE nvme_samples (
+    disk INTEGER NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL,
+    temp_c REAL NOT NULL,
+    PRIMARY KEY (disk, ts)
+) WITHOUT ROWID;
+CREATE INDEX idx_nvme_samples_ts ON nvme_samples(ts);
+";
+
 /// Brings the database to [`CURRENT_VERSION`]. A version 1 file on disk is copied to
 /// `<name>.v1-backup` first.
 pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), StorageError> {
@@ -216,6 +248,9 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     }
     if version < 3 {
         tx.execute_batch(V3_CHANGES)?;
+    }
+    if version < 4 {
+        tx.execute_batch(V4_CHANGES)?;
     }
     let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)

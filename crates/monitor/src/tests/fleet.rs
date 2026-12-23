@@ -1,7 +1,7 @@
 use seebeck_protocol::{AlertConditionKind, FleetStatus, HostStatus, NodeSnapshot};
 
 use super::*;
-use crate::fleet::{GpuChoice, ReadScope, parse_window};
+use crate::fleet::{DeviceChoice, ReadScope, parse_window};
 use crate::storage::StorageError;
 
 fn status(b: &Bench) -> FleetStatus {
@@ -221,7 +221,7 @@ async fn a_short_spike_shows_in_the_history() {
     b.run("rig-01", 600, |_| {}).await;
     let h = b
         .core
-        .query_history("rig-01", "cpu_temp_c", GpuChoice::default(), "1h", 10)
+        .query_history("rig-01", "cpu_temp_c", DeviceChoice::default(), "1h", 10)
         .unwrap();
     assert_eq!(h.max, Some(97.0));
     assert_eq!(h.p95, Some(55.0));
@@ -239,7 +239,7 @@ async fn a_gap_in_the_data_is_a_gap_in_the_history() {
     b.run("rig-01", 10, |_| {}).await;
     let h = b
         .core
-        .query_history("rig-01", "cpu_temp_c", GpuChoice::default(), "1h", 60)
+        .query_history("rig-01", "cpu_temp_c", DeviceChoice::default(), "1h", 60)
         .unwrap();
     assert_eq!(h.bucket_sec, 60);
     assert_eq!(h.points.len(), 2);
@@ -258,7 +258,10 @@ async fn gpu_history_follows_the_card_and_unknown_names_are_errors() {
     })
     .await;
     let query = |host: &str, metric: &str, index: Option<u32>| {
-        let gpu = GpuChoice { index, id: None };
+        let gpu = DeviceChoice {
+            gpu_index: index,
+            ..Default::default()
+        };
         b.core.query_history(host, metric, gpu, "1h", 60)
     };
     let h = query("rig-01", "gpu_temp_c", Some(0)).unwrap();

@@ -263,6 +263,11 @@ pub struct MetricHistoryResponse {
     pub gpu_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_id: Option<String>,
+    /// Path of the file system or name of the drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<String>,
     pub window: String,
     /// Width of each point. Buckets without samples are left out, so gaps are visible.
     pub bucket_sec: u64,

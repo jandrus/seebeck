@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::client::MonitorClient;
 use crate::core::MonitorCore;
-use crate::fleet::{GpuChoice, ReadScope};
+use crate::fleet::{DeviceChoice, ReadScope};
 use crate::storage::StorageError;
 use crate::storage::history::metric_names;
 
@@ -198,6 +198,9 @@ struct HistoryArgs {
     gpu_index: Option<u32>,
     /// Identity of the GPU, which stays the same when positions change.
     gpu_id: Option<String>,
+    /// Path, drive name or id, for disk_* and nvme_* metrics. Not needed when the host has
+    /// only one.
+    disk: Option<String>,
     /// Time window such as 15m, 1h, 6h, 24h or 7d.
     #[serde(default = "default_window")]
     window: String,
@@ -453,13 +456,18 @@ impl McpServer {
     }
 
     fn query_metric_history(&self, a: HistoryArgs) -> ToolOutput<MetricHistoryResponse> {
-        let gpu = GpuChoice {
-            index: a.gpu_index,
-            id: a.gpu_id.as_deref(),
+        let device = DeviceChoice {
+            gpu_index: a.gpu_index,
+            gpu_id: a.gpu_id.as_deref(),
+            disk: a.disk.as_deref(),
         };
-        let h =
-            self.core
-                .query_history(&a.host, &a.metric, gpu, &a.window, a.max_points.min(500))?;
+        let h = self.core.query_history(
+            &a.host,
+            &a.metric,
+            device,
+            &a.window,
+            a.max_points.min(500),
+        )?;
         let text = format!(
             "{} {} ({}): min={} avg={} p95={} max={} ({} samples)",
             h.host,

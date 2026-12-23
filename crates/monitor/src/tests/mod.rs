@@ -4,6 +4,7 @@
 mod access;
 mod alerting;
 mod delivery;
+mod disks;
 mod email;
 mod fleet;
 mod interfaces;

@@ -28,7 +28,7 @@ use crate::auth::{
     extract_session_cookie, has_permission,
 };
 use crate::core::MonitorCore;
-use crate::fleet::{GpuChoice, ReadScope};
+use crate::fleet::{DeviceChoice, ReadScope};
 use crate::mcp::{MCP_KNOWN_VERSIONS, MCP_PROTOCOL_VERSION, McpServer};
 use crate::openapi::openapi_document;
 use crate::storage::StorageError;
@@ -447,6 +447,7 @@ struct HistoryQuery {
     metric: String,
     gpu_index: Option<u32>,
     gpu_id: Option<String>,
+    disk: Option<String>,
     window: Option<String>,
     points: Option<usize>,
 }
@@ -462,9 +463,10 @@ async fn get_host_history(
         core.query_history(
             &host,
             &q.metric,
-            GpuChoice {
-                index: q.gpu_index,
-                id: q.gpu_id.as_deref(),
+            DeviceChoice {
+                gpu_index: q.gpu_index,
+                gpu_id: q.gpu_id.as_deref(),
+                disk: q.disk.as_deref(),
             },
             q.window.as_deref().unwrap_or("1h"),
             q.points.unwrap_or(120),

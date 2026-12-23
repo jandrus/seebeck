@@ -459,6 +459,9 @@ export interface MetricHistoryResponse {
   avg?: number | null;
   /** Width of each point. Buckets without samples are left out, so gaps are visible. */
   bucket_sec: number;
+  /** Path of the file system or name of the drive. */
+  disk?: string | null;
+  disk_id?: string | null;
   gpu_id?: string | null;
   gpu_index?: number | null;
   host: string;
