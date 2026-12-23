@@ -8,11 +8,13 @@ pub fn describe_error(e: reqwest::Error) -> String {
     if e.is_timeout() {
         return "timed out".into();
     }
-    let e = e.without_url();
-    // The innermost cause is the useful part, e.g. "Connection refused (os error 111)".
-    let mut cause: &dyn Error = &e;
-    while let Some(next) = cause.source() {
-        cause = next;
+    root_cause(&e.without_url())
+}
+
+/// The innermost cause is the useful part, e.g. "Connection refused (os error 111)".
+pub fn root_cause(mut e: &dyn Error) -> String {
+    while let Some(next) = e.source() {
+        e = next;
     }
-    cause.to_string()
+    e.to_string()
 }

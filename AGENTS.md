@@ -18,13 +18,14 @@ collection before claiming Windows support.
   - `TelemetryCollector` is the deep module behind a single `collect()` interface, hiding swappable Linux adapters (`procfs`, `hwmon`, `amd_drm`, `nvidia_nvml`).
   - Every sensor source runs on its own thread (`sampler.rs`), so a stuck driver cannot hold up the others.
   - **Hard invariant:** `seebeck-node` NEVER stores alarm thresholds, alert state, or credentials, and NEVER exposes `POST`, `PUT`, `DELETE`, or `PATCH` endpoints (all non-`GET`/`HEAD` requests MUST return `405 Method Not Allowed` with `Allow: GET, HEAD`).
-- `crates/monitor` (`seebeck`): Central aggregator, SQLite WAL store, alert engine, Telegram notifier, embedded Web UI, agent CLI, and MCP server.
-  - `MonitorCore` (`core.rs`, `fleet.rs`, `alerts.rs`, `rules.rs`, `storage/`) is the single deep module owning polling, SQLite persistence, alarm evaluation, Telegram delivery, and RBAC.
+- `crates/monitor` (`seebeck`): Central aggregator, SQLite WAL store, alert engine, Telegram and email notifiers, embedded Web UI, agent CLI, and MCP server.
+  - `MonitorCore` (`core.rs`, `fleet.rs`, `delivery.rs`, `alerts.rs`, `rules.rs`, `storage/`) is the single deep module owning polling, SQLite persistence, alarm evaluation, Telegram and email delivery, and RBAC.
   - `http.rs` is a thin adapter over `MonitorCore`. `cli.rs` and `mcp.rs` are clients of the running monitor through its local read-only socket (`client.rs`). Only `serve`, `setup`, `setup-code` and `users` open the database.
   - Per-host data is keyed by node id, and GPU data by device id. Names and positions are labels that can change.
-  - **Alert rules:** missing data is never good news. Only a fresh reading resolves an alert. An alert change and its notification are written in one transaction.
-  - A schema change needs a migration step in `storage/` and a test that starts from the old schema (`tests/fixtures/v1.sql`).
-  - **Hard security invariants:** `telegram.bot_token` and `users.password_hash` are NEVER returned in any `GET` response, CLI `--json` output, or MCP tool. All MCP tools are strictly read-only (`readOnlyHint: true`). The last remaining `admin` user cannot be demoted or deleted.
+  - **Alert rules:** missing data is never good news. Only a fresh reading resolves an alert. An alert change and its notifications are written in one transaction.
+  - **Channels:** Telegram and email each have their own queue, retries and record of what they announced (`Channel`). One failing never delays or silences the other.
+  - A schema change needs a migration step in `storage/` and a test that starts from the old schema (`tests/fixtures/`).
+  - **Hard security invariants:** `telegram.bot_token`, the mailbox password and `users.password_hash` are NEVER returned in any `GET` response, CLI `--json` output, or MCP tool. The mailbox password is only sent to the server, port and encryption it was entered for. All MCP tools are strictly read-only (`readOnlyHint: true`). The last remaining `admin` user cannot be demoted or deleted.
 - `web/`: Lightweight TypeScript + Vite SPA compiled into `web/dist/` and embedded into `seebeck` via `rust-embed`. `src/protocol.gen.ts` is generated from `crates/protocol`; a test fails when it is out of date.
 
 ## Commands

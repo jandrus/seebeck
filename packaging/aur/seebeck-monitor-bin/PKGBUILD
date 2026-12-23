@@ -3,7 +3,7 @@
 pkgname=seebeck-monitor-bin
 pkgver=0.2.0
 pkgrel=1
-pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram alerter & MCP server (prebuilt)"
+pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram and email alerts & MCP server (prebuilt)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/seebeck-dev/seebeck"
 license=('AGPL-3.0-only')

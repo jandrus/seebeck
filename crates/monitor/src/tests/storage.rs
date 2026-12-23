@@ -247,7 +247,7 @@ fn a_database_from_a_newer_version_is_refused_and_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("m.db");
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 3;")
+    conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 99;")
         .unwrap();
     let e = Storage::open(&path).err().unwrap().to_string();
     assert!(e.contains("newer seebeck"), "{e}");

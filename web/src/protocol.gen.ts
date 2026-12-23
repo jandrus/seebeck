@@ -193,6 +193,46 @@ export interface DoctorReport {
   version: string;
 }
 
+/** How the connection to the mail server is protected. */
+export type EmailEncryption = "starttls" | "tls" | "none";
+
+/** Write payload for the mailbox that alerts are sent through. */
+export interface EmailSettingsUpdate {
+  /** Explicitly wipe the stored password. */
+  clear_password?: boolean;
+  /** Shared with the Telegram settings. Omit to keep it. */
+  dashboard_url?: string | null;
+  enabled: boolean;
+  encryption?: EmailEncryption;
+  from?: string;
+  /** Name of the SMTP server, without a port. */
+  host: string;
+  /** Omit or leave empty to keep the stored password. It is needed again when the
+   * server, port or encryption changes. */
+  password?: string | null;
+  port: number;
+  send_resolved: boolean;
+  to: string[];
+  /** Empty for a server that needs no sign-in. */
+  username?: string;
+}
+
+/** Redacted view of the email settings. Says whether a password is stored, never which. */
+export interface EmailSettingsView {
+  /** Shared with the Telegram settings. */
+  dashboard_url: string;
+  enabled: boolean;
+  encryption: EmailEncryption;
+  /** Address the messages come from. Empty means the username. */
+  from: string;
+  host: string;
+  password_configured: boolean;
+  port: number;
+  send_resolved: boolean;
+  to: string[];
+  username: string;
+}
+
 export interface FleetCounts {
   amd_gpus: number;
   disabled_hosts: number;
@@ -427,6 +467,7 @@ export interface MonitorProblem {
 export interface MonitorSettingsView {
   access?: AccessSettings | null;
   alarms?: AlarmPolicy | null;
+  email?: EmailSettingsView | null;
   host_overrides?: HostAlarmOverride[] | null;
   nodes?: NodeConfigEntry[] | null;
   telegram?: TelegramSettingsView | null;
@@ -620,6 +661,7 @@ export interface UserPermissions {
   manage_alarms: boolean;
   manage_nodes: boolean;
   manage_silences: boolean;
+  /** Every way alerts are sent: Telegram and email. */
   manage_telegram: boolean;
   manage_users: boolean;
   view_dashboard: boolean;

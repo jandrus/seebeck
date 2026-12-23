@@ -1,5 +1,5 @@
 [Unit]
-Description=Seebeck Central Hardware Fleet Monitor, Web UI & Telegram Alerter
+Description=Seebeck Central Hardware Fleet Monitor, Web UI, Telegram & Email Alerts
 Documentation=https://github.com/seebeck-dev/seebeck
 After=network-online.target
 Wants=network-online.target

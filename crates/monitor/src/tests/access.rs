@@ -346,7 +346,7 @@ async fn settings_are_shown_only_to_those_who_manage_them() {
     assert_eq!(view.as_object().unwrap().len(), 1);
 
     let all = admin.get("/api/v1/settings").await;
-    assert_eq!(all.json().as_object().unwrap().len(), 5);
+    assert_eq!(all.json().as_object().unwrap().len(), 6);
     assert_eq!(all.json()["telegram"]["token_hint"], "••••9876");
     assert!(!all.text.contains("SUPER_SECRET"));
 
@@ -392,6 +392,8 @@ async fn every_write_needs_its_own_permission() {
             json!({ "allow_anonymous_view": true }),
         ),
         (Method::POST, "/api/v1/settings/telegram/test", json!({})),
+        (Method::PUT, "/api/v1/settings/email", json!(mailbox())),
+        (Method::POST, "/api/v1/settings/email/test", json!({})),
         (Method::POST, "/api/v1/nodes", json!(node("x"))),
         (Method::DELETE, "/api/v1/nodes/1", json!({})),
         (

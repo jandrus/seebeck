@@ -5,7 +5,7 @@
 Named after the **Seebeck thermoelectric effect** (how thermocouples convert heat across metal junctions into a measurable signal), Seebeck splits monitoring cleanly into two native binaries:
 
 - **`seebeck-node`** — Stateless, strictly **HTTP `GET`/`HEAD`-only** daemon installed on every monitored Linux machine. Zero stored thresholds, zero secrets, zero ROCm/CUDA/DCGM dependencies. Collects `% CPU`, `% RAM`, Intel (`coretemp`) & AMD (`k10temp`/`zenpower`) CPU temperatures, NVIDIA GPUs (runtime `dlopen` of `libnvidia-ml.so.1`), AMD GPUs (mainline Linux kernel `amdgpu` DRM sysfs + `hwmon`), mixed NVIDIA + AMD hosts, and structured `sensor_errors[]`.
-- **`seebeck`** (`seebeck-monitor`) — Single native binary running on 1 central Linux host with embedded **SQLite WAL** history, embedded dark **Web UI** (`rust-embed`), full Web UI configuration (Telegram bot token, all alarm conditions, offline & sensor-error notifications, node management, and RBAC users with initial `admin` + `viewer` accounts with editable permissions), **Telegram** alerting, agent-first **CLI (`--json`, `--schema`, `check`)**, **read-only MCP server (`seebeck mcp`)**, and bundled **Agent Skill (`seebeck skill install`)**.
+- **`seebeck`** (`seebeck-monitor`) — Single native binary running on 1 central Linux host with embedded **SQLite WAL** history, embedded dark **Web UI** (`rust-embed`), full Web UI configuration (Telegram and email, all alarm conditions, offline & sensor-error notifications, node management, and RBAC users with initial `admin` + `viewer` accounts with editable permissions), **Telegram** and **email** alerting, agent-first **CLI (`--json`, `--schema`, `check`)**, **read-only MCP server (`seebeck mcp`)**, and bundled **Agent Skill (`seebeck skill install`)**.
 
 ## Platform roadmap
 
@@ -36,7 +36,21 @@ cargo build --release --workspace
 ./target/release/seebeck serve --db ./seebeck.db --bind 127.0.0.1:8080
 ```
 
-The monitor prints a one-time **setup code** in its log. Open `http://127.0.0.1:8080` and enter it to create your initial `admin` account. Then add your `seebeck-node` URLs, set alarm thresholds, configure Telegram alerts, and add `viewer` users with customizable permissions.
+The monitor prints a one-time **setup code** in its log. Open `http://127.0.0.1:8080` and enter it to create your initial `admin` account. Then add your `seebeck-node` URLs, set alarm thresholds, turn on Telegram or email alerts, and add `viewer` users with customizable permissions.
+
+### Email alerts
+
+Seebeck sends email through a mailbox you already have. Open **Settings → Email** in the Web UI and enter the mail server, your username and password, and who gets the alerts. **Save and send a test** shows at once whether it works.
+
+| Mailbox | Server | Port | Encryption | Password |
+|---|---|---|---|---|
+| Gmail | `smtp.gmail.com` | 587 | STARTTLS | an [app password](https://support.google.com/accounts/answer/185833), which needs 2-Step Verification |
+| Your own or a company server | ask its administrator | 587 or 465 | STARTTLS or TLS | the one of that mailbox |
+
+- Microsoft is ending password sign-in for sending mail (SMTP AUTH) in Microsoft 365, so those mailboxes may refuse. Signing in with Microsoft is not supported yet.
+- A mail server with a private certificate works when the monitor's machine trusts its authority.
+- After one email, the next one follows a minute later at the earliest and covers everything that happened in between.
+- The password is stored in the monitor's database, which only its service account can read. The API, CLI and logs never show it.
 
 ## Native Linux Installation (AUR & Debian/Ubuntu APT)
 

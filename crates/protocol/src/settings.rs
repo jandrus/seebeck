@@ -45,6 +45,64 @@ pub struct TelegramSettingsUpdate {
     pub dashboard_url: String,
 }
 
+/// How the connection to the mail server is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailEncryption {
+    /// Starts in the clear and must switch to TLS before anything else. Usually port 587.
+    #[default]
+    Starttls,
+    /// TLS from the start. Usually port 465.
+    Tls,
+    /// No encryption, for a mail server that needs no password or runs on this machine.
+    None,
+}
+
+/// Redacted view of the email settings. Says whether a password is stored, never which.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EmailSettingsView {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub encryption: EmailEncryption,
+    pub username: String,
+    pub password_configured: bool,
+    /// Address the messages come from. Empty means the username.
+    pub from: String,
+    pub to: Vec<String>,
+    pub send_resolved: bool,
+    /// Shared with the Telegram settings.
+    pub dashboard_url: String,
+}
+
+/// Write payload for the mailbox that alerts are sent through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EmailSettingsUpdate {
+    pub enabled: bool,
+    /// Name of the SMTP server, without a port.
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub encryption: EmailEncryption,
+    /// Empty for a server that needs no sign-in.
+    #[serde(default)]
+    pub username: String,
+    /// Omit or leave empty to keep the stored password. It is needed again when the
+    /// server, port or encryption changes.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Explicitly wipe the stored password.
+    #[serde(default)]
+    pub clear_password: bool,
+    #[serde(default)]
+    pub from: String,
+    pub to: Vec<String>,
+    pub send_resolved: bool,
+    /// Shared with the Telegram settings. Omit to keep it.
+    #[serde(default)]
+    pub dashboard_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AccessSettings {
     pub allow_anonymous_view: bool,
@@ -108,6 +166,8 @@ pub struct MonitorSettingsView {
     pub alarms: Option<AlarmPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telegram: Option<TelegramSettingsView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<EmailSettingsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<NodeConfigEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]

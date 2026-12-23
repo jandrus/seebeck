@@ -28,7 +28,7 @@ Always start narrow and drill down only on unhealthy or relevant machines:
 ## Machine Contracts & Guardrails
 
 - Run `seebeck schema` for the exact Draft 2020-12 JSON Schema of all responses.
-- Both `seebeck-node` and all agent MCP/CLI query interfaces are **strictly read-only** — agents cannot alter alarm thresholds, silence alerts, modify users, or read Telegram credentials.
+- Both `seebeck-node` and all agent MCP/CLI query interfaces are **strictly read-only** — agents cannot alter alarm thresholds, silence alerts, modify users, or read Telegram or mailbox credentials.
 - The CLI and `seebeck mcp` talk to the running monitor over a local socket. "You may not talk to the Seebeck monitor" means the user is not in the `seebeck` group. Report that and do not work around it with sudo.
 - Never read missing data as good news. A host with status `stale` or `offline` shows its last known values, and `data_age_sec` says how old they are. An alert with `no_data` is still open, but has no fresh reading behind it.
 - `unsupported` lists readings the hardware does not have. That is not a fault.

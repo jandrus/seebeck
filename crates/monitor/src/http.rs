@@ -9,10 +9,11 @@ use rust_embed::RustEmbed;
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertList, AlertState, AuthStatus,
     BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
-    FleetSummary, GpuList, HostDetail, HostList, LoginRequest, MetricHistoryResponse,
-    MonitorHealth, MonitorSettingsView, NodeConfigEntry, NodeConfigUpsert, ProbeNodeRequest,
-    ProbeNodeResponse, SilenceList, SilenceRecord, TelegramSettingsUpdate, TelegramSettingsView,
-    UpdateUserRequest, UserList, UserView, parse_name,
+    EmailSettingsUpdate, EmailSettingsView, FleetSummary, GpuList, HostDetail, HostList,
+    LoginRequest, MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeConfigEntry,
+    NodeConfigUpsert, ProbeNodeRequest, ProbeNodeResponse, SilenceList, SilenceRecord,
+    TelegramSettingsUpdate, TelegramSettingsView, UpdateUserRequest, UserList, UserView,
+    parse_name,
 };
 use serde::Deserialize;
 use std::convert::Infallible;
@@ -128,6 +129,8 @@ pub fn build_router(state: MonitorHttpState, enable_streamable_mcp: bool) -> Rou
         )
         .route("/api/v1/settings/telegram", put(put_telegram_settings))
         .route("/api/v1/settings/telegram/test", post(post_telegram_test))
+        .route("/api/v1/settings/email", put(put_email_settings))
+        .route("/api/v1/settings/email/test", post(post_email_test))
         .route("/api/v1/nodes", post(post_node))
         .route("/api/v1/nodes/probe", post(post_probe_node))
         .route("/api/v1/nodes/{id}", put(put_node).delete(delete_node))
@@ -224,7 +227,7 @@ impl SignedIn {
             Permission::ViewDashboard => "view the dashboard",
             Permission::ManageSilences => "manage silences",
             Permission::ManageAlarms => "manage alarms",
-            Permission::ManageTelegram => "manage Telegram",
+            Permission::ManageTelegram => "manage Telegram and email",
             Permission::ManageNodes => "manage nodes",
             Permission::ManageUsers => "manage users",
         };
@@ -621,6 +624,28 @@ async fn post_telegram_test(
     let message = state
         .core
         .test_telegram()
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
+async fn put_email_settings(
+    State(state): State<MonitorHttpState>,
+    caller: SignedIn,
+    Body(req): Body<EmailSettingsUpdate>,
+) -> Result<Json<EmailSettingsView>, ApiError> {
+    caller.require(Permission::ManageTelegram)?;
+    Ok(Json(state.core.update_email(&req)?))
+}
+
+async fn post_email_test(
+    State(state): State<MonitorHttpState>,
+    caller: SignedIn,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    caller.require(Permission::ManageTelegram)?;
+    let message = state
+        .core
+        .test_email()
         .await
         .map_err(ApiError::bad_request)?;
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))

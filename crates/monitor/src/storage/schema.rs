@@ -6,7 +6,7 @@ use std::path::Path;
 use super::StorageError;
 use super::nodes::BaselineGpu;
 
-pub const CURRENT_VERSION: u32 = 2;
+pub const CURRENT_VERSION: u32 = 3;
 
 /// Tables that did not change since version 1.
 const UNCHANGED: &str = "
@@ -157,13 +157,30 @@ CREATE INDEX idx_notifications_open ON notifications(id)
 CREATE INDEX idx_notifications_alert ON notifications(alert_id);
 ";
 
+/// Version 3 has more than one way to notify, and remembers for each what it announced.
+const V3_CHANGES: &str = "
+CREATE TABLE announcements (
+    alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    notified_at TEXT NOT NULL,
+    PRIMARY KEY (alert_id, channel)
+) WITHOUT ROWID;
+INSERT INTO announcements (alert_id, channel, severity, notified_at)
+SELECT id, 'telegram', announced_severity, last_notified_at FROM alerts
+WHERE announced_severity IS NOT NULL AND last_notified_at IS NOT NULL;
+ALTER TABLE alerts DROP COLUMN announced_severity;
+ALTER TABLE alerts DROP COLUMN last_notified_at;
+ALTER TABLE notifications ADD COLUMN channel TEXT NOT NULL DEFAULT 'telegram';
+";
+
 /// Brings the database to [`CURRENT_VERSION`]. A version 1 file on disk is copied to
 /// `<name>.v1-backup` first.
 pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), StorageError> {
     let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
         CURRENT_VERSION => return Ok(()),
-        0 | 1 => {}
+        0..CURRENT_VERSION => {}
         newer => {
             return Err(StorageError::Validation(format!(
                 "this database has schema version {newer}, but this version of seebeck only \
@@ -191,11 +208,12 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     conn.execute_batch("PRAGMA foreign_keys = OFF")?;
     let tx = conn.transaction()?;
     tx.execute_batch(UNCHANGED)?;
-    if version == 0 {
-        tx.execute_batch(V2_TABLES)?;
-    } else {
-        upgrade_v1(&tx)?;
+    match version {
+        0 => tx.execute_batch(V2_TABLES)?,
+        1 => upgrade_v1(&tx)?,
+        _ => {}
     }
+    tx.execute_batch(V3_CHANGES)?;
     let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)
     })?;

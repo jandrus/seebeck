@@ -114,7 +114,7 @@ async fn many_alerts_at_once_become_one_message() {
     }
 }
 
-fn queued(id: i64, message: &str) -> QueuedNotification {
+pub fn queued(id: i64, message: &str) -> QueuedNotification {
     let at = "2026-12-22T10:00:00Z".parse().unwrap();
     QueuedNotification {
         id,
@@ -149,17 +149,17 @@ fn messages_stay_within_the_length_limit_and_lose_nothing() {
     let ids: Vec<i64> = batches.iter().flat_map(|b| b.ids.clone()).collect();
     assert_eq!(ids, (0..40).collect::<Vec<_>>());
     for b in &batches {
-        assert!(b.html.encode_utf16().count() <= 4096);
+        assert!(b.message.encode_utf16().count() <= 4096);
         assert_eq!(
-            b.html.matches("<b>").count(),
-            b.html.matches("</b>").count()
+            b.message.matches("<b>").count(),
+            b.message.matches("</b>").count()
         );
     }
 }
 
 #[test]
 fn host_names_are_escaped_in_text_and_links() {
-    let html = &batches(&[queued(1, "x")], "http://10.0.1.5:8080")[0].html;
+    let html = &batches(&[queued(1, "x")], "http://10.0.1.5:8080")[0].message;
     assert!(html.contains("rig &lt;1&gt; &amp; co"));
     assert!(html.contains("http://10.0.1.5:8080/?host=rig+%3C1%3E+%26+co"));
 }

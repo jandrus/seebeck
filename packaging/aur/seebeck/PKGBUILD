@@ -55,7 +55,7 @@ package_seebeck-node() {
 }
 
 package_seebeck-monitor() {
-  pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram alerter, CLI & MCP server"
+  pkgdesc="Seebeck central hardware fleet monitor, embedded Web UI, Telegram and email alerts, CLI & MCP server"
   depends=('glibc')
   backup=('etc/seebeck/monitor.toml')
   install=seebeck-monitor.install

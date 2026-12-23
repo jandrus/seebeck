@@ -10,7 +10,7 @@ const PERMISSIONS: [keyof UserPermissions, string][] = [
   ["view_dashboard", "View"],
   ["manage_silences", "Silences"],
   ["manage_alarms", "Alarms"],
-  ["manage_telegram", "Telegram"],
+  ["manage_telegram", "Telegram, email"],
   ["manage_nodes", "Hosts"],
   ["manage_users", "Users"],
 ];

@@ -11,7 +11,8 @@ use std::sync::Mutex;
 
 use crate::rules::{self, Check, Finding, HostContext, PollOutcome};
 use crate::storage::alerts::{
-    self as store, ActiveSilence, AlertDetails, FiringAlert, NotificationKind,
+    self as store, ActiveSilence, AlertDetails, Announcements, Channel, FiringAlert,
+    NotificationKind,
 };
 use crate::storage::nodes::NodeRuntime;
 use crate::storage::{Result, Storage, StorageError};
@@ -31,11 +32,17 @@ pub struct Cycle<'a> {
     pub outcomes: &'a HashMap<i64, PollOutcome>,
     /// Default poll interval, for nodes without their own.
     pub poll_interval_sec: u64,
-    /// Whether notifications can be delivered. While they cannot, incidents stay
-    /// unannounced, and are announced once they can.
-    pub notify: bool,
-    pub notify_resolved: bool,
+    /// The channels that can deliver now. Another one is not told about an incident, and
+    /// hears of it once it can.
+    pub audience: &'a [Listener],
     pub now: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Listener {
+    pub channel: Channel,
+    /// Whether it also wants to know when an incident ends.
+    pub resolved: bool,
 }
 
 #[derive(Debug, Default)]
@@ -250,10 +257,10 @@ impl HostRun<'_> {
         };
         let details = describe(&finding, severity);
         let silenced = self.is_silenced(finding.kind);
-        let (id, announced, last_notified_at) = match &incident {
+        let (id, announced) = match incident {
             Some(a) => {
                 store::confirm_incident(self.tx, a.event.id, &details, now)?;
-                (a.event.id, a.announced, a.last_notified_at)
+                (a.event.id, a.announced)
             }
             None => {
                 let id = store::open_incident(
@@ -265,7 +272,7 @@ impl HostRun<'_> {
                     &details,
                     now,
                 )?;
-                (id, None, None)
+                (id, Announcements::new())
             }
         };
         store::set_flags(self.tx, id, false, silenced)?;
@@ -281,7 +288,7 @@ impl HostRun<'_> {
                 .push(AlertTransition::Escalated(event.clone())),
             Some(_) => {}
         }
-        self.announce(&event, announced, last_notified_at)
+        self.announce(&event, &announced)
     }
 
     /// Handles an open incident that nothing in this cycle speaks to.
@@ -317,18 +324,18 @@ impl HostRun<'_> {
         let silenced = self.is_silenced(alert.event.kind);
         store::set_flags(self.tx, alert.event.id, no_data, silenced)?;
         let event = store::event_by_id(self.tx, alert.event.id)?;
-        self.announce(&event, alert.announced, alert.last_notified_at)
+        self.announce(&event, &alert.announced)
     }
 
     fn close(&mut self, alert: FiringAlert, resolution: AlertResolution) -> Result<()> {
         store::close_incident(self.tx, alert.event.id, resolution, self.cycle.now)?;
         let event = store::event_by_id(self.tx, alert.event.id)?;
-        let tell = resolution == AlertResolution::Recovered
-            && alert.announced.is_some()
-            && self.cycle.notify_resolved
-            && !self.is_silenced(event.kind);
-        if tell && self.cycle.notify {
-            self.queue(NotificationKind::Resolved, &event)?;
+        if resolution == AlertResolution::Recovered && !self.is_silenced(event.kind) {
+            for to in self.cycle.audience {
+                if to.resolved && alert.announced.contains_key(&to.channel) {
+                    self.queue(to.channel, NotificationKind::Resolved, &event)?;
+                }
+            }
         }
         self.result
             .transitions
@@ -336,36 +343,38 @@ impl HostRun<'_> {
         Ok(())
     }
 
-    /// Queues a notification if the operator does not know about this incident yet, has
-    /// not heard how bad it got, or is due a reminder.
-    fn announce(
-        &mut self,
-        event: &AlertEvent,
-        announced: Option<AlertSeverity>,
-        last_notified_at: Option<DateTime<Utc>>,
-    ) -> Result<()> {
-        if event.silenced || !self.cycle.notify {
+    /// Queues a notification for each channel that does not know about this incident yet,
+    /// has not heard how bad it got, or is due a reminder.
+    fn announce(&mut self, event: &AlertEvent, announced: &Announcements) -> Result<()> {
+        if event.silenced {
             return Ok(());
         }
-        let kind = match announced {
-            None => NotificationKind::Fired,
-            Some(known) if event.severity > known => NotificationKind::Escalated,
-            Some(_) => {
-                let every = i64::from(self.policy.renotify_interval_min);
-                let due =
-                    last_notified_at.is_none_or(|t| (self.cycle.now - t).num_minutes() >= every);
-                // Reminders must not pile up while delivery is failing.
-                if every == 0 || !due || store::has_undelivered(self.tx, event.id)? {
-                    return Ok(());
+        for &Listener { channel, .. } in self.cycle.audience {
+            let kind = match announced.get(&channel) {
+                None => NotificationKind::Fired,
+                Some(known) if event.severity > known.severity => NotificationKind::Escalated,
+                Some(known) => {
+                    let every = i64::from(self.policy.renotify_interval_min);
+                    let due = (self.cycle.now - known.at).num_minutes() >= every;
+                    // Reminders must not pile up while delivery is failing.
+                    if every == 0 || !due || store::has_undelivered(self.tx, channel, event.id)? {
+                        continue;
+                    }
+                    NotificationKind::Reminder
                 }
-                NotificationKind::Reminder
-            }
-        };
-        self.queue(kind, event)
+            };
+            self.queue(channel, kind, event)?;
+        }
+        Ok(())
     }
 
-    fn queue(&mut self, kind: NotificationKind, event: &AlertEvent) -> Result<()> {
-        store::queue_notification(self.tx, kind, event, self.cycle.now)?;
+    fn queue(
+        &mut self,
+        channel: Channel,
+        kind: NotificationKind,
+        event: &AlertEvent,
+    ) -> Result<()> {
+        store::queue_notification(self.tx, channel, kind, event, self.cycle.now)?;
         self.result.queued += 1;
         Ok(())
     }

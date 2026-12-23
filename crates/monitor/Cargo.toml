@@ -13,9 +13,18 @@ seebeck-protocol.workspace = true
 argon2 = "0.5"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
+base64 = "0.22"
 chrono.workspace = true
 clap.workspace = true
 hex = "0.4"
+lettre = { version = "0.11.26", default-features = false, features = [
+    "builder",
+    "ring",
+    "rustls-native-certs",
+    "smtp-transport",
+    "tokio1-rustls",
+    "webpki-roots",
+] }
 mime_guess = "2"
 nix = { version = "0.30", features = ["fs", "user"] }
 percent-encoding = "2"
@@ -24,6 +33,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rusqlite = { version = "0.37", features = ["bundled"] }
 rpassword = "7"
 rust-embed = "8"
+rustls-native-certs = "0.8"
 schemars.workspace = true
 sd-notify = "0.5"
 serde.workspace = true

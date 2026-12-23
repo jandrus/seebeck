@@ -1,10 +1,9 @@
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertEvent, AlertState,
     BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
     HostAlarmOverride, MonitorProblem, NodeConfigEntry, NodeConfigUpsert, NodeSnapshot,
-    SilenceRecord, TelegramSettingsUpdate, TelegramSettingsView, UpdateUserRequest,
-    UserPermissions, UserRole, UserView,
+    SilenceRecord, UpdateUserRequest, UserPermissions, UserRole, UserView,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,12 +14,14 @@ use tracing::{info, warn};
 
 use crate::alerts::{AlertEngine, AlertTransition, Cycle};
 use crate::auth::{Actor, hash_password, verify_password};
+use crate::delivery::Outboxes;
+use crate::email::Mailer;
 use crate::poller::NodeFetcher;
 use crate::rules::PollOutcome;
 use crate::storage::nodes::NodeRuntime;
 use crate::storage::users::{NewUser, UserChange};
 use crate::storage::{Retention, Storage, StorageError};
-use crate::telegram::{self, Notifier};
+use crate::telegram::Notifier;
 
 /// Seam for deterministic time in unit tests.
 pub trait Clock: Send + Sync {
@@ -48,11 +49,6 @@ pub struct CoreOptions {
     pub retention: Retention,
 }
 
-/// How long an undelivered notification is worth sending.
-const NOTIFICATION_MAX_AGE: Duration = Duration::hours(48);
-const DELIVERY_BACKOFF_START: StdDuration = StdDuration::from_secs(15);
-const DELIVERY_BACKOFF_MAX: StdDuration = StdDuration::from_secs(300);
-
 #[derive(Default)]
 struct PollState {
     /// When a cycle last ended, successful or not.
@@ -63,33 +59,26 @@ struct PollState {
     last_polled: HashMap<i64, Instant>,
 }
 
-#[derive(Default)]
-struct DeliveryState {
-    failures: u32,
-    not_before: Option<Instant>,
-}
-
 /// Single deep domain module owning polling, storage, alarm evaluation,
-/// Telegram delivery, user RBAC, and agent/web projections.
-/// Read-only fleet queries are in `fleet.rs`.
+/// notification delivery, user RBAC, and agent/web projections.
+/// Read-only fleet queries are in `fleet.rs` and delivery is in `delivery.rs`.
 pub struct MonitorCore {
     pub storage: Arc<Storage>,
     fetcher: Arc<dyn NodeFetcher>,
-    notifier: Arc<dyn Notifier>,
+    pub(crate) notifier: Arc<dyn Notifier>,
+    pub(crate) mailer: Arc<dyn Mailer>,
     pub clock: Arc<dyn Clock>,
     pub(crate) options: CoreOptions,
     pub(crate) started: Instant,
     alert_engine: AlertEngine,
     poll: Mutex<PollState>,
-    delivery: Mutex<DeliveryState>,
+    pub(crate) delivery: Outboxes,
     /// Supplies any field of the stored policy that cannot be read.
     last_valid_policy: Mutex<AlarmPolicy>,
     /// Password hashing uses a lot of memory and CPU, so only a few run at once.
     hashing: Semaphore,
     /// Wakes the poll loop early, after a change that should show soon.
     pub poll_soon: Notify,
-    /// Wakes the delivery loop when a notification was queued.
-    pub deliver_soon: Notify,
 }
 
 impl MonitorCore {
@@ -97,6 +86,7 @@ impl MonitorCore {
         storage: Arc<Storage>,
         fetcher: Arc<dyn NodeFetcher>,
         notifier: Arc<dyn Notifier>,
+        mailer: Arc<dyn Mailer>,
         clock: Arc<dyn Clock>,
         options: CoreOptions,
     ) -> Self {
@@ -104,16 +94,16 @@ impl MonitorCore {
             storage,
             fetcher,
             notifier,
+            mailer,
             started: clock.instant(),
             clock,
             options,
             alert_engine: AlertEngine::default(),
             poll: Mutex::default(),
-            delivery: Mutex::default(),
+            delivery: Outboxes::default(),
             last_valid_policy: Mutex::new(AlarmPolicy::default()),
             hashing: Semaphore::new(2),
             poll_soon: Notify::new(),
-            deliver_soon: Notify::new(),
         }
     }
 
@@ -123,10 +113,6 @@ impl MonitorCore {
 
     fn poll_state(&self) -> MutexGuard<'_, PollState> {
         self.poll.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn delivery_state(&self) -> MutexGuard<'_, DeliveryState> {
-        self.delivery.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // ---------- Polling & Alert Cycle ----------
@@ -202,7 +188,7 @@ impl MonitorCore {
         for p in problems {
             warn!("{}", p.message);
         }
-        let telegram = self.storage.get_telegram_runtime()?;
+        let audience = self.audience()?;
         let result = self.alert_engine.evaluate(
             &self.storage,
             &Cycle {
@@ -210,8 +196,7 @@ impl MonitorCore {
                 policies: &policies,
                 outcomes: &outcomes,
                 poll_interval_sec: self.options.poll_interval_sec,
-                notify: telegram.is_ready(),
-                notify_resolved: telegram.send_resolved,
+                audience: &audience,
                 now,
             },
         )?;
@@ -219,7 +204,7 @@ impl MonitorCore {
             log_transition(t);
         }
         if result.queued > 0 {
-            self.deliver_soon.notify_one();
+            self.delivery.wake_all();
         }
         let failed = result.failed.map(|(host, e)| {
             warn!(%host, "could not update the alerts of this host: {e}");
@@ -320,26 +305,7 @@ impl MonitorCore {
             }
         }
         out.extend(self.effective_policies(&self.storage.list_nodes()?)?.1);
-
-        let telegram = self.storage.get_telegram_runtime()?;
-        let queue = self.storage.notification_queue_state()?;
-        if telegram.enabled && !telegram.is_ready() {
-            out.push(problem(
-                "notifications_not_configured",
-                "Telegram is turned on but has no bot token or chat ID".into(),
-            ));
-        } else if telegram.enabled
-            && let (Some(error), Some(oldest)) = (&queue.last_error, queue.oldest)
-        {
-            out.push(problem(
-                "notifications_failing",
-                format!(
-                    "{} notification(s) could not be delivered since {}: {error}",
-                    queue.pending,
-                    oldest.format("%Y-%m-%d %H:%M UTC")
-                ),
-            ));
-        }
+        out.extend(self.delivery_problems()?);
         Ok(out)
     }
 
@@ -410,87 +376,6 @@ impl MonitorCore {
         Ok((res.snapshot, res.latency_ms))
     }
 
-    // ---------- Notification delivery ----------
-
-    /// Sends what is queued, unless an earlier failure asked to wait.
-    pub async fn deliver_notifications(&self) -> Result<(), String> {
-        let instant = self.clock.instant();
-        if self
-            .delivery_state()
-            .not_before
-            .is_some_and(|t| instant < t)
-        {
-            return Ok(());
-        }
-        let result = self.deliver_now().await;
-        let mut state = self.delivery_state();
-        match result {
-            Ok(()) => {
-                *state = DeliveryState::default();
-                Ok(())
-            }
-            Err((message, retry_after)) => {
-                let backoff = DELIVERY_BACKOFF_START
-                    .saturating_mul(1 << state.failures.min(8))
-                    .min(DELIVERY_BACKOFF_MAX);
-                state.failures += 1;
-                state.not_before = Some(instant + retry_after.unwrap_or(backoff).max(backoff));
-                Err(message)
-            }
-        }
-    }
-
-    async fn deliver_now(&self) -> Result<(), (String, Option<StdDuration>)> {
-        let stored = |e: StorageError| (e.to_string(), None);
-        let cfg = self.storage.get_telegram_runtime().map_err(stored)?;
-        if !cfg.is_ready() {
-            return Ok(());
-        }
-        loop {
-            let queue = self
-                .storage
-                .pending_notifications(self.now(), NOTIFICATION_MAX_AGE, 200)
-                .map_err(stored)?;
-            if queue.is_empty() {
-                return Ok(());
-            }
-            for batch in telegram::batches(&queue, &cfg.dashboard_url) {
-                match self.notifier.send(&cfg, &batch.html).await {
-                    Ok(()) => self
-                        .storage
-                        .mark_notifications_sent(&batch.ids, self.now())
-                        .map_err(stored)?,
-                    Err(e) => {
-                        self.storage
-                            .mark_notifications_failed(&batch.ids, &e.message)
-                            .map_err(stored)?;
-                        return Err((e.message, e.retry_after));
-                    }
-                }
-            }
-        }
-    }
-
-    /// How long the delivery loop may sleep unless something new is queued.
-    pub fn next_delivery_in(&self) -> StdDuration {
-        let now = self.clock.instant();
-        self.delivery_state()
-            .not_before
-            .map_or(DELIVERY_BACKOFF_MAX, |t| t.saturating_duration_since(now))
-    }
-
-    pub async fn test_telegram(&self) -> Result<String, String> {
-        let cfg = self
-            .storage
-            .get_telegram_runtime()
-            .map_err(|e| e.to_string())?;
-        self.notifier
-            .send(&cfg, &telegram::test_message(&cfg.dashboard_url))
-            .await
-            .map_err(|e| e.message)?;
-        Ok("Test notification delivered to Telegram".into())
-    }
-
     // ---------- Settings, Nodes, Silences ----------
 
     pub fn update_access_settings(
@@ -526,18 +411,6 @@ impl MonitorCore {
         self.storage.delete_host_override(host)?;
         self.poll_soon.notify_one();
         Ok(())
-    }
-
-    pub fn update_telegram(
-        &self,
-        upd: &TelegramSettingsUpdate,
-    ) -> Result<TelegramSettingsView, StorageError> {
-        let view = self.storage.update_telegram(upd)?;
-        // New settings deserve a fresh attempt instead of the old backoff.
-        *self.delivery_state() = DeliveryState::default();
-        self.deliver_soon.notify_one();
-        self.poll_soon.notify_one();
-        Ok(view)
     }
 
     pub fn create_node(&self, req: &NodeConfigUpsert) -> Result<NodeConfigEntry, StorageError> {

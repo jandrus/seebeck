@@ -64,6 +64,8 @@ export const api = {
   deleteHostAlarms: (host: string) => del(`settings/hosts/${enc(host)}/alarms`),
   saveTelegram: (req: wire.TelegramSettingsUpdate) =>
     put<wire.TelegramSettingsView>("settings/telegram", req),
+  saveEmail: (req: wire.EmailSettingsUpdate) => put<wire.EmailSettingsView>("settings/email", req),
+  testEmail: () => post<{ message: string }>("settings/email/test"),
   testTelegram: () => post<{ message: string }>("settings/telegram/test"),
   saveAccess: (req: wire.AccessSettings) => put<wire.AccessSettings>("settings/access", req),
 

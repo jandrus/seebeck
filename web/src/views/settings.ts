@@ -12,15 +12,16 @@ import {
   policyDifferences,
   readPolicy,
 } from "../policy";
-import type { AlarmPolicy, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
+import type { AlarmPolicy, EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
 import { can, state } from "../state";
 import type { View } from "../view";
 
-export type SettingsTab = "alarms" | "telegram" | "nodes";
+export type SettingsTab = "alarms" | "telegram" | "email" | "nodes";
 
 const TABS: { id: SettingsTab; label: string; permission: Parameters<typeof can>[0] }[] = [
   { id: "alarms", label: "Alarms", permission: "manage_alarms" },
   { id: "telegram", label: "Telegram", permission: "manage_telegram" },
+  { id: "email", label: "Email", permission: "manage_telegram" },
   { id: "nodes", label: "Hosts", permission: "manage_nodes" },
 ];
 
@@ -161,6 +162,76 @@ async function saveTelegram(form: HTMLFormElement): Promise<void> {
   redrawView();
 }
 
+// ---- Email ---------------------------------------------------------------
+
+const ENCRYPTION: { id: EmailEncryption; label: string; port: number }[] = [
+  { id: "starttls", label: "STARTTLS", port: 587 },
+  { id: "tls", label: "TLS", port: 465 },
+  { id: "none", label: "None", port: 25 },
+];
+
+function emailForm(): Html {
+  const e = state.settings.email;
+  if (!e) return html`<div class="empty-state">Loading…</div>`;
+  return html`<form class="form-section" data-form="email">
+    <div class="card-box">
+      <h4><span>Email through your own mailbox</span>
+        <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", e.enabled)} /> Send alarms</label></h4>
+      <div class="form-grid">
+        <div class="field"><label for="emHost">Mail server (SMTP)</label>
+          <input type="text" id="emHost" name="host" value="${e.host}" placeholder="smtp.gmail.com" /></div>
+        <div class="inline-row">
+          <div class="field grow"><label for="emEncryption">Encryption</label>
+            <select id="emEncryption" name="encryption" data-change="emailEncryption">
+              ${ENCRYPTION.map(({ id, label }) => html`<option value="${id}"${flag("selected", id === e.encryption)}>${label}</option>`)}
+            </select></div>
+          <div class="field grow"><label for="emPort">Port</label>
+            <input type="number" id="emPort" name="port" value="${e.port}" min="1" max="65535" required /></div>
+        </div>
+        <div class="field"><label for="emUser">Username, usually your email address</label>
+          <input type="text" id="emUser" name="username" value="${e.username}" autocomplete="off" placeholder="you@gmail.com" /></div>
+        <div class="field"><label for="emPassword">Password</label>
+          <input type="password" id="emPassword" name="password" autocomplete="new-password"
+            placeholder="${e.password_configured && "Stored. Leave empty to keep it."}" /></div>
+        <div class="field"><label for="emTo">Send to, separated by commas</label>
+          <input type="text" id="emTo" name="to" value="${e.to.join(", ")}" placeholder="you@gmail.com" /></div>
+        <div class="field"><label for="emFrom">Sender address, if it is not the username</label>
+          <input type="text" id="emFrom" name="from" value="${e.from}" /></div>
+        <div class="field"><label for="emUrl">Address of this dashboard, for links in messages</label>
+          <input type="url" id="emUrl" name="url" value="${e.dashboard_url}" placeholder="${location.origin}" /></div>
+      </div>
+      <p class="panel-sub">Gmail and many others need an app password here instead of your normal one.
+        Microsoft 365 is ending password sign-in, so it may refuse.</p>
+      <div class="inline-row">
+        <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", e.send_resolved)} /> Also send when an alarm ends</label>
+        ${e.password_configured && html`<label class="check-label"><input type="checkbox" name="clear" /> Remove the stored password</label>`}
+      </div>
+      <div class="inline-row">
+        <button class="btn primary" type="submit">Save</button>
+        <button class="btn" type="button" data-action="testEmail">Save and send a test</button>
+      </div>
+    </div>
+  </form>`;
+}
+
+async function saveEmail(form: HTMLFormElement): Promise<void> {
+  await api.saveEmail({
+    enabled: isChecked(form, "enabled"),
+    host: field(form, "host").trim(),
+    port: Number(field(form, "port")),
+    encryption: field(form, "encryption") as EmailEncryption,
+    username: field(form, "username").trim(),
+    password: field(form, "password") || null,
+    clear_password: isChecked(form, "clear"),
+    from: field(form, "from").trim(),
+    to: field(form, "to").split(",").map((a) => a.trim()).filter(Boolean),
+    send_resolved: isChecked(form, "resolved"),
+    dashboard_url: field(form, "url").trim(),
+  });
+  await refresh();
+  redrawView();
+}
+
 // ---- Hosts ---------------------------------------------------------------
 
 function nodesTab(): Html {
@@ -265,7 +336,7 @@ export const settings: View = {
         ${state.auth?.user ? "Your account may not change any settings. An administrator can allow it." : "Sign in to change settings."}
       </div></div></div>`;
     }
-    const body = { alarms: alarmsForm, telegram: telegramForm, nodes: nodesTab }[current];
+    const body = { alarms: alarmsForm, telegram: telegramForm, email: emailForm, nodes: nodesTab }[current];
     return html`<div class="content"><section class="panel">
       <div class="tabs">
         ${allowedTabs().map((t) => html`<button class="tab-btn ${t.id === current && "active"}" data-action="tab" data-tab="${t.id}">${t.label}</button>`)}
@@ -296,6 +367,18 @@ export const settings: View = {
       if (!form.reportValidity()) return;
       await saveTelegram(form);
       toast((await api.testTelegram()).message);
+    },
+    testEmail: async (el) => {
+      const form = el.closest("form")!;
+      if (!form.reportValidity()) return;
+      await saveEmail(form);
+      toast((await api.testEmail()).message);
+    },
+    emailEncryption: (el) => {
+      const port = el.closest("form")!.elements.namedItem("port") as HTMLInputElement;
+      const usual = ENCRYPTION.find((e) => e.id === (el as HTMLSelectElement).value);
+      // A port somebody chose on purpose stays.
+      if (usual && ENCRYPTION.some((e) => e.port === Number(port.value))) port.value = String(usual.port);
     },
     probe: async (el) => {
       const form = el.closest("form")!;
@@ -352,6 +435,10 @@ export const settings: View = {
     telegram: async (form) => {
       await saveTelegram(form);
       toast("Telegram settings saved");
+    },
+    email: async (form) => {
+      await saveEmail(form);
+      toast("Email settings saved");
     },
     addNode: async (form) => {
       const name = field(form, "name").trim();

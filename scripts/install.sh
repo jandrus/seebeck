@@ -46,7 +46,7 @@ Options:
   --telegram-token-file <f> (monitor) File with the Telegram bot token
   --telegram-token <tok>    (monitor) The same, on the command line
   --telegram-chat-id <id>   (monitor) Telegram Chat ID
-  --dashboard-url <url>     (monitor) Address of the web UI, for links in Telegram messages
+  --dashboard-url <url>     (monitor) Address of the web UI, for links in alert messages
   --hostname <name>         (node) Name to report instead of the machine's own
   --help                    Show this message
 EOF

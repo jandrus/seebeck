@@ -1,5 +1,5 @@
 # Seebeck Node Configuration (stateless, strictly read-only HTTP GET daemon)
-# All alarm thresholds, Telegram credentials, and user accounts live exclusively on the central monitor.
+# All alarm thresholds, Telegram and mailbox credentials, and user accounts live exclusively on the central monitor.
 
 bind = "0.0.0.0:9110"
 poll_interval_sec = 5

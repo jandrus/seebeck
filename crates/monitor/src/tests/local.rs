@@ -69,6 +69,8 @@ async fn nothing_can_be_changed_through_the_local_socket() {
         ("POST", "silences"),
         ("PUT", "settings/alarms"),
         ("PUT", "settings/telegram"),
+        ("PUT", "settings/email"),
+        ("POST", "settings/email/test"),
         ("DELETE", "nodes/1"),
         ("GET", "users"),
     ] {
@@ -126,4 +128,26 @@ fn an_unknown_fleet_is_not_a_success() {
     assert_eq!(check_exit_code(FleetStatus::Unknown, true), 3);
     assert_eq!(check_exit_code(FleetStatus::Critical, false), 11);
     assert_eq!(check_exit_code(FleetStatus::Critical, true), 2);
+}
+
+#[test]
+fn the_doctor_warns_only_when_no_channel_is_on() {
+    let b = Bench::new();
+    let checks = || {
+        let settings = b.core.settings_view(|_| true).unwrap();
+        crate::cli::notification_checks(&settings)
+            .into_iter()
+            .map(|c| (c.name, c.status == CheckStatus::Warn, c.detail))
+            .collect::<Vec<_>>()
+    };
+    let off = "Telegram and email are off, so alerts are only shown in the web UI";
+    assert_eq!(checks(), [("notifications".into(), true, off.into())]);
+    b.enable_email(true);
+    let email = "on, through smtp.example.com to ops@example.com, boss@example.org";
+    assert_eq!(checks(), [("email".into(), false, email.into())]);
+    b.enable_telegram(true);
+    assert_eq!(
+        checks()[0],
+        ("telegram".into(), false, "on, chat -100123".into())
+    );
 }

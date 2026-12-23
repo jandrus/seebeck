@@ -1,0 +1,94 @@
+//! What Telegram messages and emails have in common.
+
+use chrono::{DateTime, Local, Utc};
+use reqwest::Url;
+use seebeck_protocol::{AlertConditionKind, AlertSeverity};
+use std::time::Duration;
+
+use crate::storage::alerts::{NotificationKind, QueuedNotification};
+
+/// Longest part of one alert that is shown.
+const MAX_TEXT_CHARS: usize = 600;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendError {
+    /// Safe to show and log: never contains the bot token or a password.
+    pub message: String,
+    /// How long to wait at least before trying again.
+    pub retry_after: Option<Duration>,
+}
+
+/// One message covering one or more queued notifications.
+pub struct Batch<T> {
+    pub ids: Vec<i64>,
+    pub message: T,
+}
+
+pub fn icon(n: &QueuedNotification) -> &'static str {
+    match (n.kind, n.event.kind, n.event.severity) {
+        (NotificationKind::Resolved, ..) => "✅",
+        (NotificationKind::Reminder, ..) => "🔁",
+        (_, AlertConditionKind::HostOffline, _) => "🔴",
+        (_, AlertConditionKind::SensorError | AlertConditionKind::HardwareDropped, _) => "⚠️",
+        (_, _, AlertSeverity::Critical) => "🚨",
+        (_, _, AlertSeverity::Warning) => "⚠️",
+    }
+}
+
+pub fn title(n: &QueuedNotification) -> String {
+    let severity = severity_name(n.event.severity);
+    let what = n.event.kind.as_str().replace('_', " ");
+    match n.kind {
+        NotificationKind::Fired => format!("{severity}: {what}"),
+        NotificationKind::Escalated => format!("NOW {severity}: {what}"),
+        NotificationKind::Reminder => format!("STILL {severity}: {what}"),
+        NotificationKind::Resolved => format!("RESOLVED: {what}"),
+    }
+}
+
+pub fn severity_name(severity: AlertSeverity) -> &'static str {
+    match severity {
+        AlertSeverity::Critical => "CRITICAL",
+        AlertSeverity::Warning => "WARNING",
+    }
+}
+
+pub fn times(n: &QueuedNotification) -> String {
+    let a = &n.event;
+    match (n.kind, a.resolved_at) {
+        (NotificationKind::Resolved, Some(end)) => {
+            format!("From {} to {}", local(a.started_at), local(end))
+        }
+        _ if a.no_data => format!(
+            "Since {}. No new readings since {}",
+            local(a.started_at),
+            local(a.last_seen_at)
+        ),
+        _ => format!("Since {}", local(a.started_at)),
+    }
+}
+
+fn local(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local).format("%d %b %H:%M").to_string()
+}
+
+pub fn details(n: &QueuedNotification) -> String {
+    let message = &n.event.message;
+    let mut text: String = message.chars().take(MAX_TEXT_CHARS).collect();
+    if text.len() < message.len() {
+        text.push('…');
+    }
+    match n.kind {
+        NotificationKind::Resolved => format!("It was: {text}"),
+        _ => text,
+    }
+}
+
+/// Address of the dashboard, or of one host in it. `None` if no address is configured.
+pub fn dashboard_link(dashboard_url: &str, host: Option<&str>) -> Option<Url> {
+    let mut url = Url::parse(dashboard_url).ok()?;
+    if let Some(host) = host {
+        url.query_pairs_mut().append_pair("host", host);
+    }
+    Some(url)
+}

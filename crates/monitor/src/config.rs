@@ -28,7 +28,7 @@ pub enum MonitorConfigError {
 }
 
 /// Bootstrap daemon configuration for `seebeck`.
-/// Dynamic operational settings (Telegram credentials, alarm thresholds, node list,
+/// Dynamic operational settings (Telegram and mailbox credentials, alarm thresholds, node list,
 /// and user accounts/permissions) live in SQLite so the Web UI and CLI edit them atomically.
 /// Unknown keys are errors, so a misspelled setting cannot be ignored without notice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,7 +152,7 @@ impl MonitorConfig {
         }
         let body = format!(
             "# Seebeck Central Monitor Bootstrap Configuration\n\
-             # Nodes, alarm thresholds, Telegram credentials, and user accounts/permissions\n\
+             # Nodes, alarm thresholds, Telegram and mailbox credentials, and user accounts/permissions\n\
              # are stored in SQLite and editable from the Web UI or `seebeck setup`.\n\n\
              {}",
             toml::to_string_pretty(self).expect("MonitorConfig serialization cannot fail")

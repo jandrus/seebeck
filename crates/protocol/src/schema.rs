@@ -66,6 +66,7 @@ pub fn request_definitions(definitions_path: &str) -> Map<String, Value> {
         ChangePasswordRequest,
         CreateSilenceRequest,
         CreateUserRequest,
+        EmailSettingsUpdate,
         LoginRequest,
         NodeConfigUpsert,
         ProbeNodeRequest,

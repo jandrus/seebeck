@@ -23,6 +23,7 @@ pub struct UserPermissions {
     pub view_dashboard: bool,
     pub manage_silences: bool,
     pub manage_alarms: bool,
+    /// Every way alerts are sent: Telegram and email.
     pub manage_telegram: bool,
     pub manage_nodes: bool,
     pub manage_users: bool,

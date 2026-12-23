@@ -2,6 +2,7 @@
 //! other local programs use the socket (see `client.rs`).
 
 pub mod alerts;
+pub mod email;
 pub mod history;
 pub mod nodes;
 mod schema;
@@ -81,7 +82,7 @@ impl Storage {
         {
             std::fs::create_dir_all(parent)?;
         }
-        // The file holds the bot token and password hashes.
+        // The file holds the bot token, the mailbox password and password hashes.
         if !path.exists() {
             create_private(path)?;
         }
@@ -211,13 +212,7 @@ impl Storage {
     }
 
     pub fn update_telegram(&self, upd: &TelegramSettingsUpdate) -> Result<TelegramSettingsView> {
-        let url = upd.dashboard_url.trim().trim_end_matches('/').to_string();
-        let is_web = url.starts_with("http://") || url.starts_with("https://");
-        if !url.is_empty() && !is_web {
-            return Err(StorageError::Validation(
-                "dashboard_url must start with http:// or https://".into(),
-            ));
-        }
+        let dashboard_url = clean_dashboard_url(&upd.dashboard_url)?;
         self.transaction(|tx| {
             let bot_token = match &upd.bot_token {
                 _ if upd.clear_bot_token => String::new(),
@@ -229,17 +224,14 @@ impl Storage {
                 bot_token,
                 chat_id: upd.chat_id.trim().to_string(),
                 send_resolved: upd.send_resolved,
-                dashboard_url: url.clone(),
+                dashboard_url,
             };
             if cfg.enabled && !cfg.is_ready() {
                 return Err(StorageError::Validation(
                     "Telegram needs both a bot token and a chat ID before it can be enabled".into(),
                 ));
             }
-            set_kv(tx, "telegram_bot_token", &cfg.bot_token)?;
-            let view = telegram_view(cfg);
-            set_kv(tx, "telegram_meta", &serde_json::to_string(&view)?)?;
-            Ok(view)
+            save_telegram(tx, cfg)
         })
     }
 
@@ -346,6 +338,24 @@ fn telegram_runtime(conn: &Connection) -> Result<TelegramRuntimeConfig> {
         send_resolved: meta.send_resolved,
         dashboard_url: meta.dashboard_url,
     })
+}
+
+fn save_telegram(conn: &Connection, cfg: TelegramRuntimeConfig) -> Result<TelegramSettingsView> {
+    set_kv(conn, "telegram_bot_token", &cfg.bot_token)?;
+    let view = telegram_view(cfg);
+    set_kv(conn, "telegram_meta", &serde_json::to_string(&view)?)?;
+    Ok(view)
+}
+
+fn clean_dashboard_url(url: &str) -> Result<String> {
+    let url = url.trim().trim_end_matches('/');
+    let is_web = url.starts_with("http://") || url.starts_with("https://");
+    if !url.is_empty() && !is_web {
+        return Err(StorageError::Validation(
+            "dashboard_url must start with http:// or https://".into(),
+        ));
+    }
+    Ok(url.into())
 }
 
 fn telegram_view(cfg: TelegramRuntimeConfig) -> TelegramSettingsView {

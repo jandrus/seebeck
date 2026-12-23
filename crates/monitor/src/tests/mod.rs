@@ -4,6 +4,7 @@
 mod access;
 mod alerting;
 mod delivery;
+mod email;
 mod fleet;
 mod interfaces;
 mod local;
@@ -19,11 +20,16 @@ use std::time::{Duration as StdDuration, Instant};
 
 use crate::alerts::AlertTransition;
 use crate::core::{Clock, CoreOptions, MonitorCore};
+use crate::email::{Mail, Mailer};
+use crate::notify::SendError;
 use crate::poller::{FetchResult, NodeFetcher};
+use crate::storage::alerts::Channel;
+use crate::storage::email::EmailRuntimeConfig;
 use crate::storage::{Retention, Storage, TelegramRuntimeConfig};
-use crate::telegram::{Notifier, SendError};
+use crate::telegram::Notifier;
 
 pub const TOKEN: &str = "999999:SUPER_SECRET_TOKEN_9876";
+pub const PASSWORD: &str = "SUPER_SECRET mail pass";
 
 pub struct FakeClock {
     wall: Mutex<DateTime<Utc>>,
@@ -102,12 +108,32 @@ impl Notifier for FakeNotifier {
     }
 }
 
+#[derive(Default)]
+pub struct FakeMailer {
+    pub sent: Mutex<Vec<Mail>>,
+    pub failure: Mutex<Option<SendError>>,
+    pub attempts: Mutex<usize>,
+}
+
+#[async_trait]
+impl Mailer for FakeMailer {
+    async fn send(&self, _: &EmailRuntimeConfig, mail: &Mail) -> Result<(), SendError> {
+        *self.attempts.lock().unwrap() += 1;
+        if let Some(e) = self.failure.lock().unwrap().clone() {
+            return Err(e);
+        }
+        self.sent.lock().unwrap().push(mail.clone());
+        Ok(())
+    }
+}
+
 /// A monitor with fake surroundings. Hosts are polled every 10 seconds.
 pub struct Bench {
     pub core: Arc<MonitorCore>,
     pub clock: Arc<FakeClock>,
     pub nodes: Arc<FakeNodes>,
     pub notifier: Arc<FakeNotifier>,
+    pub mailer: Arc<FakeMailer>,
 }
 
 impl Bench {
@@ -119,10 +145,12 @@ impl Bench {
         let clock = Arc::new(FakeClock::new());
         let nodes = Arc::new(FakeNodes::default());
         let notifier = Arc::new(FakeNotifier::default());
+        let mailer = Arc::new(FakeMailer::default());
         let core = Arc::new(MonitorCore::new(
             Arc::new(storage),
             nodes.clone(),
             notifier.clone(),
+            mailer.clone(),
             clock.clone(),
             CoreOptions {
                 poll_interval_sec: 10,
@@ -137,6 +165,7 @@ impl Bench {
             clock,
             nodes,
             notifier,
+            mailer,
         }
     }
 
@@ -157,6 +186,14 @@ impl Bench {
                 dashboard_url: "http://10.0.1.5:8080".into(),
             })
             .unwrap();
+    }
+
+    pub fn enable_email(&self, enabled: bool) {
+        let update = EmailSettingsUpdate {
+            enabled,
+            ..mailbox()
+        };
+        self.core.update_email(&update).unwrap();
     }
 
     pub fn policy(&self, change: impl FnOnce(&mut AlarmPolicy)) {
@@ -216,8 +253,13 @@ impl Bench {
     }
 
     pub async fn deliver(&self) -> Vec<String> {
-        let _ = self.core.deliver_notifications().await;
+        let _ = self.core.deliver_notifications(Channel::Telegram).await;
         std::mem::take(&mut *self.notifier.sent.lock().unwrap())
+    }
+
+    pub async fn deliver_email(&self) -> Vec<Mail> {
+        let _ = self.core.deliver_notifications(Channel::Email).await;
+        std::mem::take(&mut *self.mailer.sent.lock().unwrap())
     }
 
     pub fn firing(&self) -> Vec<AlertEvent> {
@@ -242,6 +284,23 @@ impl From<&AlertTransition> for Change {
             AlertTransition::Escalated(a) => Self::Escalated(a.kind),
             AlertTransition::Resolved(a) => Self::Closed(a.kind, a.resolution.unwrap()),
         }
+    }
+}
+
+/// Complete email settings.
+pub fn mailbox() -> EmailSettingsUpdate {
+    EmailSettingsUpdate {
+        enabled: true,
+        host: "smtp.example.com".into(),
+        port: 587,
+        encryption: EmailEncryption::Starttls,
+        username: "rigs@example.com".into(),
+        password: Some(PASSWORD.into()),
+        clear_password: false,
+        from: String::new(),
+        to: vec!["ops@example.com".into(), "boss@example.org".into()],
+        send_resolved: true,
+        dashboard_url: None,
     }
 }
 

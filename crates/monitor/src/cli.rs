@@ -24,7 +24,7 @@ const SETUP_CODE_MINUTES: i64 = 60;
 #[command(
     name = "seebeck",
     version,
-    about = "Agent-first, zero-Docker Linux hardware fleet monitor, Web UI, Telegram alerter & MCP server"
+    about = "Agent-first, zero-Docker Linux hardware fleet monitor, Web UI, Telegram and email alerts & MCP server"
 )]
 pub struct Cli {
     /// Path to bootstrap monitor.toml
@@ -49,7 +49,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Run the central monitor daemon (poller + SQLite WAL + Web UI + Telegram alerts)
+    /// Run the central monitor daemon (poller + SQLite WAL + Web UI + Telegram and email alerts)
     Serve {
         #[arg(long, env = "SEEBECK_BIND")]
         bind: Option<String>,
@@ -85,7 +85,7 @@ enum Command {
         /// Group IDs are negative: --telegram-chat-id -1001234567890
         #[arg(long, allow_hyphen_values = true)]
         telegram_chat_id: Option<String>,
-        /// Address of the web UI for links in Telegram messages
+        /// Address of the web UI for links in Telegram messages and emails
         #[arg(long)]
         dashboard_url: Option<String>,
         #[arg(long)]
@@ -152,7 +152,7 @@ enum Command {
         #[command(subcommand)]
         action: UsersAction,
     },
-    /// Check the configuration, the running monitor, its nodes and Telegram
+    /// Check the configuration, the running monitor, its nodes and notifications
     Doctor,
 }
 
@@ -671,6 +671,26 @@ fn check_config(path: &Path) -> DoctorCheck {
     }
 }
 
+pub fn notification_checks(settings: &MonitorSettingsView) -> Vec<DoctorCheck> {
+    let mut checks = Vec::new();
+    if let Some(t) = settings.telegram.as_ref().filter(|t| t.enabled) {
+        let detail = format!("on, chat {}", t.chat_id);
+        checks.push(doctor_check("telegram", CheckStatus::Ok, detail));
+    }
+    if let Some(e) = settings.email.as_ref().filter(|e| e.enabled) {
+        let detail = format!("on, through {} to {}", e.host, e.to.join(", "));
+        checks.push(doctor_check("email", CheckStatus::Ok, detail));
+    }
+    if checks.is_empty() {
+        checks.push(doctor_check(
+            "notifications",
+            CheckStatus::Warn,
+            "Telegram and email are off, so alerts are only shown in the web UI",
+        ));
+    }
+    checks
+}
+
 async fn check_monitor(client: &MonitorClient) -> Vec<DoctorCheck> {
     match read_monitor(client).await {
         Ok(checks) => checks,
@@ -732,18 +752,6 @@ async fn read_monitor(client: &MonitorClient) -> Result<Vec<DoctorCheck>, Client
             "no administrator yet; run `sudo seebeck setup-code` and open the web UI",
         ),
     });
-    let telegram = settings.telegram.unwrap_or_default();
-    checks.push(match telegram.enabled {
-        true => doctor_check(
-            "telegram",
-            CheckStatus::Ok,
-            format!("on, chat {}", telegram.chat_id),
-        ),
-        false => doctor_check(
-            "telegram",
-            CheckStatus::Warn,
-            "off, so alerts are only shown in the web UI",
-        ),
-    });
+    checks.extend(notification_checks(&settings));
     Ok(checks)
 }

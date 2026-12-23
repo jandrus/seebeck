@@ -1,5 +1,5 @@
 //! Strictly read-only Model Context Protocol (JSON-RPC 2.0) adapter over `MonitorCore`.
-//! It never exposes admin operations, password hashes or Telegram credentials.
+//! It never exposes admin operations, password hashes, or Telegram and mailbox credentials.
 
 use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;

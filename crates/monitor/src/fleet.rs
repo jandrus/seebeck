@@ -462,14 +462,14 @@ impl MonitorCore {
         };
         let filled = self
             .fleet_summary(ReadScope::of(None))
-            .and_then(|s| Ok((s, self.storage.notification_queue_state()?)));
+            .and_then(|s| Ok((s, self.notifications_pending()?)));
         match filled {
-            Ok((s, queue)) => {
+            Ok((s, pending)) => {
                 health.problems = s.problems;
                 health.hosts_configured = s.counts.total_hosts;
                 health.hosts_online = s.counts.online_hosts;
                 health.alerts_firing = s.counts.firing_alerts;
-                health.notifications_pending = queue.pending;
+                health.notifications_pending = pending;
             }
             Err(e) => health.problems.push(problem(
                 "storage_unreadable",
@@ -504,6 +504,7 @@ impl MonitorCore {
         }
         if may(Permission::ManageTelegram) {
             view.telegram = Some(self.storage.get_telegram_view()?);
+            view.email = Some(self.storage.get_email_view()?);
         }
         if may(Permission::ManageNodes) {
             let nodes = self.storage.list_nodes()?;

@@ -4,6 +4,7 @@ use seebeck_protocol::{
     AlertConditionKind, AlertEvent, AlertResolution, AlertSeverity, AlertState,
     CreateSilenceRequest, SilenceRecord, parse_name,
 };
+use std::collections::HashMap;
 
 use super::nodes::node_id_by_name;
 use super::{Result, Storage, StorageError, name_of, opt_dt, parse_dt};
@@ -15,9 +16,17 @@ pub struct FiringAlert {
     pub node_id: i64,
     /// The GPU this incident belongs to.
     pub device_id: Option<String>,
-    /// Highest severity a notification was queued for, if any.
-    pub announced: Option<AlertSeverity>,
-    pub last_notified_at: Option<DateTime<Utc>>,
+    pub announced: Announcements,
+}
+
+/// What each channel was told about an incident. A channel that was not told is absent.
+pub type Announcements = HashMap<Channel, Announced>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Announced {
+    /// Highest severity a notification was queued for.
+    pub severity: AlertSeverity,
+    pub at: DateTime<Utc>,
 }
 
 /// What a rule found, ready to be written to an incident.
@@ -40,6 +49,26 @@ pub struct ActiveSilence {
 impl ActiveSilence {
     pub fn covers(&self, node_id: i64, kind: AlertConditionKind) -> bool {
         self.node_id.is_none_or(|n| n == node_id) && self.record.kind.is_none_or(|k| k == kind)
+    }
+}
+
+/// A way notifications reach people. Each has its own queue and is told about every
+/// incident on its own, so trouble with one does not hold up or silence the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Telegram,
+    Email,
+}
+
+impl Channel {
+    pub const ALL: [Self; 2] = [Self::Telegram, Self::Email];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Telegram => "Telegram",
+            Self::Email => "Email",
+        }
     }
 }
 
@@ -74,7 +103,7 @@ const FROM_ALERTS: &str = "FROM alerts a JOIN nodes n ON n.id = a.node_id";
 
 pub fn firing(conn: &Connection) -> Result<Vec<FiringAlert>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {EVENT_COLUMNS}, a.node_id, a.device_id, a.announced_severity, a.last_notified_at
+        "SELECT {EVENT_COLUMNS}, a.node_id, a.device_id
          {FROM_ALERTS} WHERE a.state = 'firing' ORDER BY a.id"
     ))?;
     let rows = stmt.query_map([], |r| {
@@ -82,11 +111,34 @@ pub fn firing(conn: &Connection) -> Result<Vec<FiringAlert>> {
             event: map_event(r)?,
             node_id: r.get(17)?,
             device_id: r.get(18)?,
-            announced: r.get::<_, Option<String>>(19)?.map(|s| severity(&s)),
-            last_notified_at: opt_dt(r.get(20)?),
+            announced: Announcements::new(),
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut alerts: Vec<FiringAlert> = rows.collect::<rusqlite::Result<_>>()?;
+    let mut announced = announcements(conn)?;
+    for alert in &mut alerts {
+        alert.announced = announced.remove(&alert.event.id).unwrap_or_default();
+    }
+    Ok(alerts)
+}
+
+/// What was announced about each open incident, by alert id.
+fn announcements(conn: &Connection) -> Result<HashMap<i64, Announcements>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.alert_id, p.channel, p.severity, p.notified_at
+         FROM announcements p JOIN alerts a ON a.id = p.alert_id WHERE a.state = 'firing'",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out: HashMap<i64, Announcements> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let channel = parse_name(&r.get::<_, String>(1)?).map_err(StorageError::Validation)?;
+        let announced = Announced {
+            severity: severity(&r.get::<_, String>(2)?),
+            at: parse_dt(&r.get::<_, String>(3)?),
+        };
+        out.entry(r.get(0)?).or_default().insert(channel, announced);
+    }
+    Ok(out)
 }
 
 pub fn event_by_id(conn: &Connection, id: i64) -> Result<AlertEvent> {
@@ -179,32 +231,43 @@ pub fn close_incident(
 /// Queues a notification and remembers that this severity was announced.
 pub fn queue_notification(
     conn: &Connection,
+    channel: Channel,
     kind: NotificationKind,
     event: &AlertEvent,
     now: DateTime<Utc>,
 ) -> Result<()> {
     let now = now.to_rfc3339();
     conn.execute(
-        "INSERT INTO notifications (alert_id, kind, event_json, created_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![event.id, name_of(kind), serde_json::to_string(event)?, now],
+        "INSERT INTO notifications (alert_id, channel, kind, event_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            event.id,
+            name_of(channel),
+            name_of(kind),
+            serde_json::to_string(event)?,
+            now
+        ],
     )?;
     if kind != NotificationKind::Resolved {
+        // MIN prefers 'critical' to 'warning'.
         conn.execute(
-            "UPDATE alerts SET last_notified_at = ?1, announced_severity =
-                CASE WHEN announced_severity = 'critical' THEN 'critical' ELSE ?2 END
-             WHERE id = ?3",
-            params![now, name_of(event.severity), event.id],
+            "INSERT INTO announcements (alert_id, channel, severity, notified_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO UPDATE SET severity = MIN(severity, excluded.severity),
+                                       notified_at = excluded.notified_at",
+            params![event.id, name_of(channel), name_of(event.severity), now],
         )?;
     }
     Ok(())
 }
 
-pub fn has_undelivered(conn: &Connection, alert_id: i64) -> Result<bool> {
+pub fn has_undelivered(conn: &Connection, channel: Channel, alert_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM notifications
-                        WHERE alert_id = ?1 AND sent_at IS NULL AND dropped_at IS NULL)",
-        params![alert_id],
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM notifications
+                            WHERE alert_id = ?1 AND channel = ?2 AND {OPEN})"
+        ),
+        params![alert_id, name_of(channel)],
         |r| r.get(0),
     )?)
 }
@@ -212,22 +275,23 @@ pub fn has_undelivered(conn: &Connection, alert_id: i64) -> Result<bool> {
 const OPEN: &str = "sent_at IS NULL AND dropped_at IS NULL";
 
 impl Storage {
-    /// Notifications waiting for delivery, oldest first. Ones that are no longer worth
+    /// Notifications waiting for delivery on a channel, oldest first. Ones that are no longer worth
     /// sending are dropped: older than `max_age`, about an incident that ended without
     /// a message about its end, or silenced since.
     pub fn pending_notifications(
         &self,
+        channel: Channel,
         now: DateTime<Utc>,
         max_age: Duration,
         limit: usize,
     ) -> Result<Vec<QueuedNotification>> {
         self.transaction(|tx| {
-            drop_outdated(tx, now, now - max_age)?;
+            drop_outdated(tx, channel, now, now - max_age)?;
             let mut stmt = tx.prepare(&format!(
                 "SELECT id, kind, event_json FROM notifications
-                 WHERE {OPEN} ORDER BY id LIMIT ?1"
+                 WHERE channel = ?1 AND {OPEN} ORDER BY id LIMIT ?2"
             ))?;
-            let mut rows = stmt.query(params![limit as i64])?;
+            let mut rows = stmt.query(params![name_of(channel), limit as i64])?;
             let mut out = Vec::new();
             while let Some(r) = rows.next()? {
                 out.push(QueuedNotification {
@@ -266,20 +330,25 @@ impl Storage {
         })
     }
 
-    pub fn notification_queue_state(&self) -> Result<QueueState> {
+    pub fn notification_queue_state(&self, channel: Channel) -> Result<QueueState> {
         let conn = self.conn();
+        let channel = name_of(channel);
         let (pending, oldest): (usize, Option<String>) = conn.query_row(
-            &format!("SELECT COUNT(*), MIN(created_at) FROM notifications WHERE {OPEN}"),
-            [],
+            &format!(
+                "SELECT COUNT(*), MIN(created_at) FROM notifications
+                 WHERE channel = ?1 AND {OPEN}"
+            ),
+            params![channel],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let last_error = conn
             .query_row(
                 &format!(
                     "SELECT last_error FROM notifications
-                     WHERE {OPEN} AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1"
+                     WHERE channel = ?1 AND {OPEN} AND last_error IS NOT NULL
+                     ORDER BY id DESC LIMIT 1"
                 ),
-                [],
+                params![channel],
                 |r| r.get(0),
             )
             .optional()?;
@@ -394,18 +463,25 @@ impl Storage {
     }
 }
 
-fn drop_outdated(conn: &Connection, now: DateTime<Utc>, oldest: DateTime<Utc>) -> Result<()> {
+fn drop_outdated(
+    conn: &Connection,
+    channel: Channel,
+    now: DateTime<Utc>,
+    oldest: DateTime<Utc>,
+) -> Result<()> {
+    let channel = name_of(channel);
     let silences = active_silences(conn, now)?;
     let mut stmt = conn.prepare(
         "SELECT q.id, q.alert_id, q.created_at, q.kind = 'resolved', a.state = 'firing',
                 a.node_id, a.kind,
                 EXISTS (SELECT 1 FROM notifications e
-                        WHERE e.alert_id = q.alert_id AND e.kind = 'resolved'
+                        WHERE e.alert_id = q.alert_id AND e.channel = q.channel
+                              AND e.kind = 'resolved'
                               AND e.sent_at IS NULL AND e.dropped_at IS NULL)
          FROM notifications q JOIN alerts a ON a.id = q.alert_id
-         WHERE q.sent_at IS NULL AND q.dropped_at IS NULL",
+         WHERE q.channel = ?1 AND q.sent_at IS NULL AND q.dropped_at IS NULL",
     )?;
-    let mut rows = stmt.query([])?;
+    let mut rows = stmt.query(params![channel])?;
     let mut outdated = Vec::new();
     while let Some(r) = rows.next()? {
         let (id, alert): (i64, i64) = (r.get(0)?, r.get(1)?);
@@ -429,15 +505,21 @@ fn drop_outdated(conn: &Connection, now: DateTime<Utc>, oldest: DateTime<Utc>) -
             "UPDATE notifications SET dropped_at = ?1 WHERE id = ?2",
             params![now.to_rfc3339(), id],
         )?;
-        // The operator knows only what was sent. If the incident is still open, the rest
-        // is news again. MIN prefers 'critical' to 'warning'.
+        // Whoever reads this channel knows only what was sent. If the incident is still
+        // open, the rest is news again. MIN prefers 'critical' to 'warning'.
         conn.execute(
-            "UPDATE alerts SET (announced_severity, last_notified_at) =
-                (SELECT MIN(json_extract(event_json, '$.severity')), MAX(created_at)
-                 FROM notifications
-                 WHERE alert_id = ?1 AND kind <> 'resolved' AND sent_at IS NOT NULL)
-             WHERE id = ?1",
-            params![alert],
+            "DELETE FROM announcements WHERE alert_id = ?1 AND channel = ?2",
+            params![alert, channel],
+        )?;
+        conn.execute(
+            "INSERT INTO announcements (alert_id, channel, severity, notified_at)
+             SELECT alert_id, channel, MIN(json_extract(event_json, '$.severity')),
+                    MAX(created_at)
+             FROM notifications
+             WHERE alert_id = ?1 AND channel = ?2 AND kind <> 'resolved'
+                   AND sent_at IS NOT NULL
+             GROUP BY alert_id, channel",
+            params![alert, channel],
         )?;
     }
     Ok(())

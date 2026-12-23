@@ -1,5 +1,5 @@
 # Seebeck Central Monitor Bootstrap Configuration
-# Monitored nodes, alarm thresholds, Telegram credentials, and user accounts/permissions
+# Monitored nodes, alarm thresholds, Telegram and mailbox credentials, and user accounts/permissions
 # are stored in SQLite and editable from the Web UI or `seebeck setup`.
 
 bind = "0.0.0.0:8080"

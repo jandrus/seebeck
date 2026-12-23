@@ -17,9 +17,11 @@ use tracing::{error, info, warn};
 use crate::client::{SYSTEM_SOCKET, user_socket};
 use crate::config::MonitorConfig;
 use crate::core::{CoreOptions, MonitorCore, SystemClock};
+use crate::email::SmtpMailer;
 use crate::http::{MonitorHttpState, build_local_router, build_router};
 use crate::poller::HttpNodeFetcher;
 use crate::privilege::{become_state_owner, current_user, may_write};
+use crate::storage::alerts::Channel;
 use crate::storage::{Retention, Storage, StorageError};
 use crate::telegram::TelegramNotifier;
 
@@ -60,6 +62,7 @@ pub fn build_core(cfg: &MonitorConfig, storage: Storage) -> MonitorCore {
         Arc::new(storage),
         Arc::new(HttpNodeFetcher::new(cfg.poll_timeout_ms)),
         Arc::new(TelegramNotifier::default()),
+        Arc::new(SmtpMailer::default()),
         Arc::new(SystemClock),
         CoreOptions {
             poll_interval_sec: cfg.poll_interval_sec,
@@ -98,7 +101,8 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
         .unzip();
 
     let mut polling = tokio::spawn(poll_forever(Arc::clone(&core)));
-    let mut delivery = tokio::spawn(deliver_forever(Arc::clone(&core)));
+    let mut telegram = tokio::spawn(deliver_forever(Arc::clone(&core), Channel::Telegram));
+    let mut email = tokio::spawn(deliver_forever(Arc::clone(&core), Channel::Email));
     tokio::spawn(feed_watchdog(Arc::clone(&core)));
     info!(
         bind = %cfg.bind,
@@ -119,7 +123,8 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
     let failed = tokio::select! {
         () = stop_signal() => None,
         _ = &mut polling => Some("the poll loop"),
-        _ = &mut delivery => Some("the notification loop"),
+        _ = &mut telegram => Some("the Telegram loop"),
+        _ = &mut email => Some("the email loop"),
         _ = &mut web => Some("the web server"),
         () = local_ended => Some("the local socket"),
     };
@@ -131,7 +136,8 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
     }
     let _ = sd_notify::notify(&[NotifyState::Stopping]);
     polling.abort();
-    delivery.abort();
+    telegram.abort();
+    email.abort();
     let _ = stop.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, web).await;
     Ok(())
@@ -274,15 +280,12 @@ async fn poll_forever(core: Arc<MonitorCore>) {
     }
 }
 
-async fn deliver_forever(core: Arc<MonitorCore>) {
+async fn deliver_forever(core: Arc<MonitorCore>, channel: Channel) {
     loop {
-        if let Err(e) = core.deliver_notifications().await {
-            warn!("notifications not delivered, will retry: {e}");
+        if let Err(e) = core.deliver_notifications(channel).await {
+            warn!("{} not delivered, will retry: {e}", channel.label());
         }
-        tokio::select! {
-            () = tokio::time::sleep(core.next_delivery_in()) => {}
-            () = core.deliver_soon.notified() => {}
-        }
+        core.delivery_due(channel).await;
     }
 }
 

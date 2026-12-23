@@ -80,6 +80,8 @@ const ENDPOINTS: &[Endpoint] = &[
     write("delete", "/api/v1/settings/hosts/{host}/alarms", "Make a host follow the fleet-wide policy again", None, "204", None),
     write("put", "/api/v1/settings/telegram", "Change Telegram settings", Some("TelegramSettingsUpdate"), "200", Some("TelegramSettingsView")),
     write("post", "/api/v1/settings/telegram/test", "Send a test message", None, "200", None),
+    write("put", "/api/v1/settings/email", "Change the mailbox that alerts are sent through", Some("EmailSettingsUpdate"), "200", Some("EmailSettingsView")),
+    write("post", "/api/v1/settings/email/test", "Send a test email", None, "200", None),
     write("post", "/api/v1/nodes", "Add a node", Some("NodeConfigUpsert"), "201", Some("NodeConfigEntry")),
     write("post", "/api/v1/nodes/probe", "Try to read a node without adding it", Some("ProbeNodeRequest"), "200", Some("ProbeNodeResponse")),
     write("put", "/api/v1/nodes/{id}", "Change, rename or disable a node", Some("NodeConfigUpsert"), "200", Some("NodeConfigEntry")),
