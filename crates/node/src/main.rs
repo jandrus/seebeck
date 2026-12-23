@@ -262,6 +262,11 @@ fn print_snapshot_human(snap: &NodeSnapshot) {
         };
         println!("Disk {}: {used}", f.path);
     }
+    for d in snap.nvme.iter().flat_map(|s| &s.items) {
+        let temp = d.temp_c.map(|t| format!("{t:.1}°C"));
+        let temp = temp.unwrap_or_else(|| "n/a".into());
+        println!("NVMe {}: {} | temp={temp}", d.name, d.model);
+    }
     if !snap.sensor_errors.is_empty() {
         println!("Sensor Errors ({}):", snap.sensor_errors.len());
         for err in &snap.sensor_errors {

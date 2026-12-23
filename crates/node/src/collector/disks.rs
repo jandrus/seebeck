@@ -1,7 +1,7 @@
 //! What the two disk sources share.
 
 use jiff::Timestamp;
-use seebeck_protocol::{Filesystem, SensorError, UnsupportedReading};
+use seebeck_protocol::{Filesystem, NvmeDrive, SensorError, UnsupportedReading};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -119,18 +119,21 @@ pub struct DiskScan<T> {
 #[derive(Clone)]
 pub struct Disks {
     pub filesystems: Arc<dyn DiskSource<Filesystem>>,
+    pub nvme: Arc<dyn DiskSource<NvmeDrive>>,
 }
 
 /// The latest scan of each source. `None` if there is none yet.
 #[derive(Debug, Clone, Default)]
 pub struct DiskScans {
     pub filesystems: Option<DiskScan<Filesystem>>,
+    pub nvme: Option<DiskScan<NvmeDrive>>,
 }
 
 impl DiskScans {
     pub fn notes(&self) -> Vec<Note> {
-        let scans = self.filesystems.iter();
-        scans.flat_map(|s| s.sample.notes.clone()).collect()
+        let filesystems = self.filesystems.iter().flat_map(|s| &s.sample.notes);
+        let nvme = self.nvme.iter().flat_map(|s| &s.sample.notes);
+        filesystems.chain(nvme).cloned().collect()
     }
 }
 
@@ -138,9 +141,11 @@ impl Disks {
     /// Looks at everything once, and gives up on what does not answer within `limit`.
     pub fn look_once(&self, limit: Duration) -> DiskScans {
         let filesystems = Look::start(&self.filesystems);
+        let nvme = Look::start(&self.nvme);
         let deadline = Instant::now() + limit;
         DiskScans {
             filesystems: Some(filesystems.finish(deadline)),
+            nvme: Some(nvme.finish(deadline)),
         }
     }
 }

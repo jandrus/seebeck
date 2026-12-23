@@ -4,7 +4,8 @@ use super::write_fixture;
 use crate::collector::disks::{DiskSample, DiskSource, Disks, Progress};
 use crate::collector::filesystems::{Counts, FilesystemReader, OpenFolder, PathProbe};
 use crate::collector::mounts::MountTable;
-use seebeck_protocol::Filesystem;
+use crate::collector::nvme::NvmeReader;
+use seebeck_protocol::{Filesystem, NvmeDrive};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -1094,6 +1095,237 @@ fn two_paths_that_look_the_same_can_be_told_apart() {
     assert_ne!(items[1].path_key, items[2].path_key);
 }
 
+// ---------- NVMe drives ----------
+
+/// A made-up /sys with NVMe drives.
+struct Drives(TempDir);
+
+impl Drives {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("class")).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        write_fixture(self.0.path(), rel, content);
+    }
+
+    /// Adds `nvme<n>` as a controller of subsystem `sub`, with the values of a real drive.
+    fn add(&self, n: u32, sub: u32, serial: &str) -> String {
+        let dir = format!("devices/pci/nvme{n}");
+        self.write(&format!("{dir}/transport"), "pcie\n");
+        self.write(&format!("{dir}/address"), &format!("0000:0{n}:00.0\n"));
+        self.write(
+            &format!("{dir}/model"),
+            "Samsung SSD 980 PRO 1TB                 \n",
+        );
+        self.write(&format!("{dir}/serial"), &format!("{serial:20}\n"));
+        self.write(&format!("{dir}/hwmon3/name"), "nvme\n");
+        self.write(&format!("{dir}/hwmon3/temp1_label"), "Composite\n");
+        self.write(&format!("{dir}/hwmon3/temp1_input"), "35850\n");
+        self.write(&format!("{dir}/hwmon3/temp1_crit"), "84850\n");
+        let subsystem = self
+            .0
+            .path()
+            .join(format!("class/nvme-subsystem/nvme-subsys{sub}"));
+        fs::create_dir_all(&subsystem).unwrap();
+        symlink(self.0.path().join(&dir), subsystem.join(format!("nvme{n}"))).unwrap();
+        dir
+    }
+
+    fn read(&self) -> DiskSample<NvmeDrive> {
+        NvmeReader::new(self.0.path()).read(&Progress::default())
+    }
+
+    fn items(&self) -> Vec<NvmeDrive> {
+        self.read().items.expect("supported")
+    }
+}
+
+#[test]
+fn an_nvme_drive_is_read_with_its_own_limit() {
+    let d = Drives::new();
+    d.add(0, 0, "S5GXNX0T000000A");
+    let sample = d.read();
+    assert!(sample.complete && sample.errors.is_empty());
+    let [drive] = &sample.items.unwrap()[..] else {
+        panic!("one drive");
+    };
+    assert_eq!(
+        (drive.name.as_str(), drive.model.as_str()),
+        ("nvme0", "Samsung SSD 980 PRO 1TB")
+    );
+    assert_eq!((drive.temp_c, drive.crit_c), (Some(35.85), Some(84.85)));
+    assert!(
+        drive.id.starts_with("nvme-") && drive.id.len() == 21,
+        "{}",
+        drive.id
+    );
+    let sent = serde_json::to_string(drive).unwrap();
+    assert!(
+        !sent.contains("S5GX"),
+        "the serial number stays here: {sent}"
+    );
+}
+
+#[test]
+fn a_machine_without_nvme_has_an_empty_complete_list() {
+    let sample = Drives::new().read();
+    assert_eq!((sample.items, sample.complete), (Some(vec![]), true));
+    let sample = NvmeReader::new(Path::new("/nonexistent")).read(&Progress::default());
+    assert_eq!((sample.items, sample.unsupported.len()), (None, 1));
+}
+
+#[test]
+fn an_impossible_limit_of_the_drive_is_no_limit() {
+    let d = Drives::new();
+    let dir = d.add(0, 0, "A");
+    d.write(&format!("{dir}/hwmon3/temp1_crit"), "65261850\n");
+    assert_eq!(d.items()[0].crit_c, None);
+    fs::remove_file(d.0.path().join(format!("{dir}/hwmon3/temp1_crit"))).unwrap();
+    let sample = d.read();
+    assert!(sample.errors.is_empty(), "not every drive has one");
+    assert_eq!(sample.items.unwrap()[0].temp_c, Some(35.85));
+}
+
+#[test]
+fn drives_far_away_are_left_out() {
+    for transport in ["tcp", "rdma", "fc", "loop", "warp"] {
+        let d = Drives::new();
+        let dir = d.add(0, 0, "A");
+        d.add(1, 1, "B");
+        d.write(&format!("{dir}/transport"), transport);
+        let sample = d.read();
+        assert!(sample.complete);
+        assert!(sample.notes[0].reason.contains(transport));
+        let names: Vec<_> = sample.items.unwrap().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["nvme1"]);
+    }
+}
+
+#[test]
+fn an_nvme_drive_keeps_its_identity_when_the_kernel_renumbers() {
+    let (before, after) = (Drives::new(), Drives::new());
+    before.add(0, 0, "A");
+    before.add(1, 1, "B");
+    after.add(0, 0, "B");
+    after.add(1, 1, "A");
+    let (before, after) = (before.items(), after.items());
+    assert_eq!(before[0].id, after[1].id);
+    assert_eq!(before[1].id, after[0].id);
+    assert_ne!(before[0].id, before[1].id);
+}
+
+#[test]
+fn a_drive_with_two_controllers_is_one_drive_with_the_higher_temperature() {
+    for hot in [10, 2] {
+        let d = Drives::new();
+        for n in [10, 2] {
+            let dir = d.add(n, 0, "A");
+            let temp = if n == hot { "61850" } else { "35850" };
+            d.write(&format!("{dir}/hwmon3/temp1_input"), temp);
+        }
+        let items = d.items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "nvme2");
+        assert_eq!(items[0].temp_c, Some(61.85), "nvme{hot} is hot");
+    }
+}
+
+#[test]
+fn of_two_drives_with_one_serial_exactly_one_is_missing_when_one_is_pulled() {
+    let ids = |present: &[u32]| {
+        let d = Drives::new();
+        present.iter().for_each(|n| drop(d.add(*n, *n, "SAME")));
+        d.items().into_iter().map(|d| d.id).collect::<Vec<_>>()
+    };
+    let both = ids(&[0, 1]);
+    assert_ne!(both[0], both[1]);
+    for left in [ids(&[0]), ids(&[1])] {
+        assert_eq!(left.len(), 1);
+        assert_eq!(both.iter().filter(|id| !left.contains(id)).count(), 1);
+    }
+    // Without a serial number the place decides.
+    let place = |n| {
+        let d = Drives::new();
+        d.add(n, n, "");
+        d.items()[0].id.clone()
+    };
+    assert_ne!(place(0), place(1));
+}
+
+#[test]
+fn a_drive_without_a_temperature_is_listed() {
+    let d = Drives::new();
+    let dir = d.add(0, 0, "A");
+    fs::remove_dir_all(d.0.path().join(format!("{dir}/hwmon3"))).unwrap();
+    let sample = d.read();
+    assert!(sample.errors.is_empty() && sample.complete);
+    assert_eq!(sample.unsupported.len(), 1);
+    assert_eq!(sample.items.unwrap()[0].temp_c, None);
+}
+
+#[test]
+fn a_temperature_that_cannot_be_read_or_believed_is_an_error() {
+    for bad in ["", "garbage", "-273150", "999000"] {
+        let d = Drives::new();
+        let dir = d.add(0, 0, "S5GXNX0T000000A");
+        d.write(&format!("{dir}/hwmon3/temp1_input"), bad);
+        let sample = d.read();
+        assert_eq!(sample.items.unwrap()[0].temp_c, None, "{bad}");
+        assert_eq!(sample.errors[0].component, "nvme");
+        assert_eq!(sample.errors[0].device.as_deref(), Some("nvme0"));
+    }
+}
+
+#[test]
+fn a_drive_that_is_just_being_removed_makes_the_list_incomplete() {
+    let d = Drives::new();
+    let dir = d.add(0, 0, "A");
+    fs::remove_file(d.0.path().join(format!("{dir}/transport"))).unwrap();
+    let sample = d.read();
+    assert_eq!((sample.items, sample.complete), (Some(vec![]), false));
+
+    // Removed while a file on it is open: the drive is gone, its subsystem is not.
+    let d = Drives::new();
+    d.add(0, 0, "A");
+    fs::remove_file(d.0.path().join("class/nvme-subsystem/nvme-subsys0/nvme0")).unwrap();
+    let sample = d.read();
+    assert_eq!((sample.items, sample.complete), (Some(vec![]), true));
+}
+
+/// Each of these costs the drive a command, and none of them is shown.
+#[test]
+fn nothing_is_asked_of_a_drive_that_is_not_needed() {
+    let d = Drives::new();
+    let dir = d.add(0, 0, "A");
+    for file in [
+        "temp1_max",
+        "temp1_min",
+        "temp1_alarm",
+        "temp2_input",
+        "temp3_input",
+    ] {
+        // Reading it would block for ever.
+        let path = d.0.path().join(format!("{dir}/hwmon3/{file}"));
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &path,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+    }
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || send.send(d.items()));
+    let items = answer
+        .recv_timeout(Duration::from_secs(5))
+        .expect("no extra reads");
+    assert_eq!(items[0].temp_c, Some(35.85));
+}
+
 // ---------- One look, for the command line ----------
 
 /// Answers with its list, or never.
@@ -1122,6 +1354,10 @@ pub fn no_disks() -> Disks {
             items: vec![],
             hangs: None,
         }),
+        nvme: Arc::new(FakeDisks {
+            items: vec![],
+            hangs: None,
+        }),
     }
 }
 
@@ -1133,6 +1369,7 @@ fn one_look_at_the_disks_gives_up_in_time() {
             items: vec![],
             hangs: Some(Mutex::new(blocked)),
         }),
+        ..no_disks()
     };
     let start = Instant::now();
     let scans = hanging.look_once(Duration::from_millis(50));
@@ -1141,6 +1378,8 @@ fn one_look_at_the_disks_gives_up_in_time() {
     assert_eq!((scan.sample.items, scan.sample.complete), (None, false));
     assert_eq!(scan.sample.errors[0].code, "collector_stalled");
     assert!(scan.sample.errors[0].message.contains("/slow"));
+    let drives = scans.nvme.unwrap().sample;
+    assert_eq!((drives.items, drives.complete), (Some(vec![]), true));
     drop(release);
 
     let scans = no_disks().look_once(Duration::from_secs(5));

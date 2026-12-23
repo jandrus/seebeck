@@ -5,13 +5,14 @@ pub mod filesystems;
 pub mod hwmon;
 pub mod mounts;
 pub mod nvidia_nvml;
+pub mod nvme;
 pub mod pci_ids;
 pub mod procfs;
 
 use jiff::Timestamp;
 use seebeck_protocol::{
     CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, FilesystemScan, GpuMetrics, GpuVendor,
-    MemoryMetrics, NodeSnapshot, SCHEMA_VERSION, SensorError, UnsupportedReading,
+    MemoryMetrics, NodeSnapshot, NvmeScan, SCHEMA_VERSION, SensorError, UnsupportedReading,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub use disks::{DiskScans, DiskSource, Disks};
 use filesystems::FilesystemReader;
 use hwmon::HwmonReader;
 use nvidia_nvml::NvmlReader;
+use nvme::NvmeReader;
 use procfs::{CpuJiffies, ProcfsReader, cpu_usage_delta};
 
 /// Everything read from the machine itself: identity, CPU and memory.
@@ -93,6 +95,7 @@ impl TelemetryCollector {
             ],
             Disks {
                 filesystems: Arc::new(FilesystemReader::default()),
+                nvme: Arc::new(NvmeReader::default()),
             },
             hostname_override,
         )
@@ -255,6 +258,22 @@ impl TelemetryCollector {
 
 /// What `doctor` says about the disks: how full they are, and what is not in the list.
 fn disk_checks(snap: &NodeSnapshot, notes: &[Note]) -> Vec<DoctorCheck> {
+    let check = |name: &str, complete: bool, items: Vec<String>| {
+        let list = items.join("; ");
+        DoctorCheck {
+            name: name.into(),
+            status: if complete {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
+            detail: match (items.len(), complete) {
+                (0, true) => "None".into(),
+                (_, true) => list,
+                (_, false) => format!("The list is not complete: {list}"),
+            },
+        }
+    };
     let mut checks = Vec::new();
     if let Some(scan) = &snap.filesystems {
         let each = scan.items.iter().map(|f| {
@@ -262,20 +281,15 @@ fn disk_checks(snap: &NodeSnapshot, notes: &[Note]) -> Vec<DoctorCheck> {
             let used = used.unwrap_or_else(|| "not read".into());
             format!("{} ({}, {used})", f.path, f.fs_type)
         });
-        let list = each.collect::<Vec<_>>().join("; ");
-        checks.push(DoctorCheck {
-            name: "filesystems".into(),
-            status: if scan.complete {
-                CheckStatus::Ok
-            } else {
-                CheckStatus::Warn
-            },
-            detail: match (scan.items.len(), scan.complete) {
-                (0, true) => "No file system on a local disk".into(),
-                (n, true) => format!("{n} on local disks: {list}"),
-                (_, false) => format!("The list is not complete: {list}"),
-            },
+        checks.push(check("filesystems", scan.complete, each.collect()));
+    }
+    if let Some(scan) = &snap.nvme {
+        let each = scan.items.iter().map(|d| {
+            let temp = d.temp_c.map(|t| format!("{t:.1}°C"));
+            let temp = temp.unwrap_or_else(|| "no temperature".into());
+            format!("{} ({}, {temp})", d.name, d.model)
         });
+        checks.push(check("nvme_drives", scan.complete, each.collect()));
     }
     let listed = |name: &str| {
         let mut disks = snap.filesystems.iter().flat_map(|s| &s.items);
@@ -322,6 +336,16 @@ pub fn assemble(
             items: scan.sample.items?,
         })
     });
+    let nvme = disks.nvme.and_then(|scan| {
+        sensor_errors.extend(scan.sample.errors);
+        unsupported.extend(scan.sample.unsupported);
+        Some(NvmeScan {
+            taken_at: scan.taken_at,
+            interval_sec: scan.interval_sec,
+            complete: scan.sample.complete,
+            items: scan.sample.items?,
+        })
+    });
     // Display position across drivers. `GpuMetrics::stable_id` is the identity.
     for (i, gpu) in gpus.iter_mut().enumerate() {
         gpu.index = i as u32;
@@ -339,7 +363,7 @@ pub fn assemble(
         memory: host.memory,
         gpus,
         filesystems,
-        nvme: None,
+        nvme,
         sensor_errors,
         unsupported,
     }
