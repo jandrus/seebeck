@@ -16,7 +16,7 @@ set -euo pipefail
 # A password or token given as an argument is visible to every user in the process list
 # while this runs. Prefer the -file options.
 
-APT_REPO_URL="${SEEBECK_APT_URL:-https://seebeck-dev.github.io/seebeck}"
+APT_REPO_URL="${SEEBECK_APT_URL:-https://jandrus.github.io/seebeck}"
 ROLE="${1:-}"
 shift || true
 

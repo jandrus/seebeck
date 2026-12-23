@@ -10,7 +10,7 @@ members = [
 version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-repository = "https://github.com/seebeck-dev/seebeck"
+repository = "https://github.com/jandrus/seebeck"
 authors = ["James"]
 
 [workspace.dependencies]
