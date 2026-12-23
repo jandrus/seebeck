@@ -8,7 +8,7 @@ pub mod users;
 
 /// Version of the wire types in this crate. Nodes and monitors with different
 /// versions still talk to each other: new fields are optional when read.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 pub use alerts::*;
 pub use policy::*;

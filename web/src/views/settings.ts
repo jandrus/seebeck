@@ -72,7 +72,7 @@ function alarmsForm(): Html {
       ${override && html`<button type="button" class="btn" data-action="followFleet">Remove own limits</button>`}
     </div>
     <div class="form-grid">
-      ${LEVEL_RULES.map(({ key, title, unit }) => {
+      ${LEVEL_RULES.map(({ key, title, unit, note, fields = [] }) => {
         const pair = policy[key];
         return html`<div class="card-box">
           <h4><span>${title}</span>${toggle(`${key}.enabled`, pair.enabled)}</h4>
@@ -81,6 +81,10 @@ function alarmsForm(): Html {
             ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
             ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
           </div>
+          ${note && html`<p class="panel-sub">${note}</p>`}
+          ${fields.length > 0 && html`<div class="inline-row">
+            ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
+          </div>`}
         </div>`;
       })}
       ${OTHER_RULES.map(
@@ -409,7 +413,7 @@ export const settings: View = {
       const node = nodeOf(el);
       const ok = await confirmDialog(
         `Accept the hardware ${node.name} has now?`,
-        "GPUs and sensors that are missing now will no longer be reported as missing.",
+        "Hardware and disks that are missing now will no longer be reported as missing.",
         "Accept"
       );
       if (!ok) return;

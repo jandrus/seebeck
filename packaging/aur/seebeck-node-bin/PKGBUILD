@@ -1,4 +1,4 @@
-# Maintainer: James <james@example.com>
+# Maintainer: jandrus <jlandrus@protonmail.com>
 # Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
 pkgname=seebeck-node-bin
 pkgver=0.2.0

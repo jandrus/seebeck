@@ -18,7 +18,9 @@ RestartSec=3
 # Defense-in-depth hardening: strictly read-only filesystem & no privilege escalation
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=true
+# Only /home becomes visible, and only for reading: it is often a disk of its own.
+ProtectHome=read-only
+InaccessiblePaths=-/root -/run/user
 PrivateTmp=true
 ProtectKernelModules=true
 ProtectControlGroups=true

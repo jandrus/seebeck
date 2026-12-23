@@ -47,6 +47,15 @@ pub struct AlarmPolicy {
     pub gpu_usage_idle_below_pct: f64,
     pub gpu_usage_idle_for_sec: u64,
     pub gpu_vram_pct: ThresholdPair,
+    /// Reached only when no more than `disk_free_warn_gib` or `disk_free_crit_gib` is free
+    /// as well, because a few percent of a large disk are still a lot.
+    pub disk_used_pct: ThresholdPair,
+    /// 0 for both sizes leaves the decision to the percentage alone.
+    pub disk_free_warn_gib: u64,
+    pub disk_free_crit_gib: u64,
+    pub disk_inodes_pct: ThresholdPair,
+    pub disk_not_mounted_enabled: bool,
+    pub nvme_temp: ThresholdPair,
     pub offline_enabled: bool,
     pub offline_after_failures: u32,
     pub offline_after_sec: u64,
@@ -77,6 +86,12 @@ impl Default for AlarmPolicy {
             gpu_usage_idle_below_pct: 5.0,
             gpu_usage_idle_for_sec: 1800,
             gpu_vram_pct: ThresholdPair::on(90.0, 98.0, 120),
+            disk_used_pct: ThresholdPair::on(90.0, 95.0, 60),
+            disk_free_warn_gib: 50,
+            disk_free_crit_gib: 20,
+            disk_inodes_pct: ThresholdPair::on(90.0, 95.0, 60),
+            disk_not_mounted_enabled: true,
+            nvme_temp: ThresholdPair::on(70.0, 80.0, 120),
             offline_enabled: true,
             offline_after_failures: 3,
             offline_after_sec: 60,
@@ -175,6 +190,9 @@ impl AlarmPolicy {
             ("memory_usage_pct", &self.memory_usage_pct, PCT_RANGE),
             ("gpu_usage_high_pct", &self.gpu_usage_high_pct, PCT_RANGE),
             ("gpu_vram_pct", &self.gpu_vram_pct, PCT_RANGE),
+            ("disk_used_pct", &self.disk_used_pct, DISK_PCT_RANGE),
+            ("disk_inodes_pct", &self.disk_inodes_pct, DISK_PCT_RANGE),
+            ("nvme_temp", &self.nvme_temp, TEMP_RANGE),
         ];
         for (name, pair, range) in pairs {
             check(&mut problems, &format!("{name}.warn"), pair.warn, range);
@@ -211,6 +229,14 @@ impl AlarmPolicy {
             self.offline_after_failures,
             (1, 1000),
         );
+        let (warn, crit) = (self.disk_free_warn_gib, self.disk_free_crit_gib);
+        check(p, "disk_free_warn_gib", warn, (0, MAX_GIB));
+        if (warn, crit) != (0, 0) && !(0 < crit && crit < warn) {
+            p.push(format!(
+                "disk_free_crit_gib ({crit}) must be above 0 and below disk_free_warn_gib \
+                 ({warn}), or both must be 0"
+            ));
+        }
         check(p, "offline_after_sec", self.offline_after_sec, (5, DAY_SEC));
         check(
             p,
@@ -244,6 +270,10 @@ impl AlarmPolicy {
 
 const TEMP_RANGE: (f64, f64) = (0.0, 150.0);
 const PCT_RANGE: (f64, f64) = (0.0, 100.0);
+/// Leaves room on both sides, so that an alert can always begin and end.
+const DISK_PCT_RANGE: (f64, f64) = (1.0, 99.0);
+/// One PiB.
+const MAX_GIB: u64 = 1 << 20;
 
 fn check<T: PartialOrd + std::fmt::Display>(
     problems: &mut Vec<String>,
@@ -299,6 +329,12 @@ policy_override! {
     gpu_usage_idle_below_pct: f64,
     gpu_usage_idle_for_sec: u64,
     gpu_vram_pct: ThresholdOverride,
+    disk_used_pct: ThresholdOverride,
+    disk_free_warn_gib: u64,
+    disk_free_crit_gib: u64,
+    disk_inodes_pct: ThresholdOverride,
+    disk_not_mounted_enabled: bool,
+    nvme_temp: ThresholdOverride,
     offline_enabled: bool,
     offline_after_failures: u32,
     offline_after_sec: u64,

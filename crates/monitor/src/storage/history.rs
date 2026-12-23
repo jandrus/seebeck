@@ -2,16 +2,20 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 use seebeck_protocol::HistoryPoint;
 
+use super::disks::DiskKind;
 use super::{Result, Storage, StorageError};
 
+/// Names of metrics and their columns.
+type Metrics = &'static [(&'static str, &'static str)];
+
 /// Metrics with a history, and where each is stored.
-const HOST_METRICS: &[(&str, &str)] = &[
+const HOST_METRICS: Metrics = &[
     ("cpu_temp_c", "cpu_temp_c"),
     ("cpu_pct", "cpu_pct"),
     ("mem_pct", "mem_pct"),
     ("latency_ms", "latency_ms"),
 ];
-const GPU_METRICS: &[(&str, &str)] = &[
+const GPU_METRICS: Metrics = &[
     ("gpu_temp_c", "temp_c"),
     ("gpu_hotspot_temp_c", "hotspot_temp_c"),
     ("gpu_util_pct", "util_pct"),
@@ -19,6 +23,46 @@ const GPU_METRICS: &[(&str, &str)] = &[
     ("gpu_power_watts", "power_watts"),
 ];
 
+const FILESYSTEM_METRICS: Metrics = &[
+    ("disk_used_pct", "used_pct"),
+    ("disk_inodes_pct", "inodes_used_pct"),
+];
+const NVME_METRICS: Metrics = &[("nvme_temp_c", "temp_c")];
+
+/// What a metric is a reading of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricScope {
+    Host,
+    Gpu,
+    Disk(DiskKind),
+}
+
+/// Every scope with its table and metrics.
+const SCOPES: [(MetricScope, &str, Metrics); 4] = [
+    (MetricScope::Host, "host_samples", HOST_METRICS),
+    (MetricScope::Gpu, "gpu_samples", GPU_METRICS),
+    (
+        MetricScope::Disk(DiskKind::Filesystem),
+        "filesystem_samples",
+        FILESYSTEM_METRICS,
+    ),
+    (
+        MetricScope::Disk(DiskKind::Nvme),
+        "nvme_samples",
+        NVME_METRICS,
+    ),
+];
+
+/// Whose readings a history query wants.
+#[derive(Debug, Clone, Copy)]
+pub enum SeriesOf<'a> {
+    Host(i64),
+    Gpu(i64, &'a str),
+    /// The row of a disk.
+    Disk(i64),
+}
+
+#[derive(Default)]
 pub struct Series {
     pub points: Vec<HistoryPoint>,
     pub samples: u64,
@@ -29,18 +73,21 @@ pub struct Series {
 }
 
 pub fn metric_names() -> Vec<&'static str> {
-    HOST_METRICS
-        .iter()
-        .chain(GPU_METRICS)
-        .map(|(name, _)| *name)
-        .collect()
+    let all = SCOPES.iter().flat_map(|(_, _, metrics)| *metrics);
+    all.map(|(name, _)| *name).collect()
 }
 
-/// True for a per-GPU metric. Unknown names are an error that lists the valid ones.
-pub fn is_gpu_metric(metric: &str) -> Result<bool> {
-    let has = |list: &[(&str, &str)]| list.iter().any(|(name, _)| *name == metric);
-    if has(HOST_METRICS) || has(GPU_METRICS) {
-        return Ok(has(GPU_METRICS));
+/// Unknown names are an error that lists the valid ones.
+pub fn metric_scope(metric: &str) -> Result<MetricScope> {
+    Ok(find_metric(metric)?.0)
+}
+
+/// What a metric is a reading of, and its table and column.
+fn find_metric(metric: &str) -> Result<(MetricScope, &'static str, &'static str)> {
+    for (scope, table, metrics) in SCOPES {
+        if let Some((_, column)) = metrics.iter().find(|(name, _)| *name == metric) {
+            return Ok((scope, table, column));
+        }
     }
     Err(StorageError::Validation(format!(
         "unknown metric '{metric}'; valid metrics: {}",
@@ -68,23 +115,19 @@ impl Storage {
     /// away. A bucket without samples produces no point.
     pub fn query_series(
         &self,
-        node_id: i64,
+        of: SeriesOf<'_>,
         metric: &str,
-        gpu_id: Option<&str>,
         since_ts: i64,
         bucket_sec: u64,
     ) -> Result<Series> {
-        let (table, columns) = if is_gpu_metric(metric)? {
-            ("gpu_samples", GPU_METRICS)
-        } else {
-            ("host_samples", HOST_METRICS)
+        let (_, table, col) = find_metric(metric)?;
+        let (owner, row, gpu_id) = match of {
+            SeriesOf::Host(node_id) => ("node_id", node_id, None),
+            SeriesOf::Gpu(node_id, id) => ("node_id", node_id, Some(id)),
+            SeriesOf::Disk(row) => ("disk", row, None),
         };
-        let (_, col) = columns
-            .iter()
-            .find(|(name, _)| *name == metric)
-            .expect("checked above");
-        let mut args: Vec<Value> = vec![node_id.into(), since_ts.into()];
-        let mut filter = format!("node_id = ?1 AND ts >= ?2 AND {col} IS NOT NULL");
+        let mut args: Vec<Value> = vec![row.into(), since_ts.into()];
+        let mut filter = format!("{owner} = ?1 AND ts >= ?2 AND {col} IS NOT NULL");
         if let Some(id) = gpu_id {
             filter.push_str(" AND gpu_id = ?3");
             args.push(id.to_string().into());

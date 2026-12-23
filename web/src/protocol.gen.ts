@@ -12,6 +12,14 @@ export interface AlarmPolicy {
   clock_skew_max_sec: number;
   cpu_temp: ThresholdPair;
   cpu_usage_pct: ThresholdPair;
+  disk_free_crit_gib: number;
+  /** 0 for both sizes leaves the decision to the percentage alone. */
+  disk_free_warn_gib: number;
+  disk_inodes_pct: ThresholdPair;
+  disk_not_mounted_enabled: boolean;
+  /** Reached only when no more than `disk_free_warn_gib` or `disk_free_crit_gib` is free
+   * as well, because a few percent of a large disk are still a lot. */
+  disk_used_pct: ThresholdPair;
   gpu_hotspot_temp: ThresholdPair;
   gpu_temp: ThresholdPair;
   gpu_usage_high_pct: ThresholdPair;
@@ -24,6 +32,7 @@ export interface AlarmPolicy {
   hysteresis_c: number;
   hysteresis_pct: number;
   memory_usage_pct: ThresholdPair;
+  nvme_temp: ThresholdPair;
   offline_after_failures: number;
   offline_after_sec: number;
   offline_enabled: boolean;
@@ -41,6 +50,11 @@ export interface AlarmPolicyOverride {
   clock_skew_max_sec?: number | null;
   cpu_temp?: ThresholdOverride | null;
   cpu_usage_pct?: ThresholdOverride | null;
+  disk_free_crit_gib?: number | null;
+  disk_free_warn_gib?: number | null;
+  disk_inodes_pct?: ThresholdOverride | null;
+  disk_not_mounted_enabled?: boolean | null;
+  disk_used_pct?: ThresholdOverride | null;
   gpu_hotspot_temp?: ThresholdOverride | null;
   gpu_temp?: ThresholdOverride | null;
   gpu_usage_high_pct?: ThresholdOverride | null;
@@ -53,6 +67,7 @@ export interface AlarmPolicyOverride {
   hysteresis_c?: number | null;
   hysteresis_pct?: number | null;
   memory_usage_pct?: ThresholdOverride | null;
+  nvme_temp?: ThresholdOverride | null;
   offline_after_failures?: number | null;
   offline_after_sec?: number | null;
   offline_enabled?: boolean | null;
@@ -63,10 +78,13 @@ export interface AlarmPolicyOverride {
   stale_telemetry_enabled?: boolean | null;
 }
 
-export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew";
+export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "disk_space" | "disk_inodes" | "nvme_temp" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew" | "disk_not_mounted";
 
 export interface AlertEvent {
   device?: string | null;
+  /** Stays the same when names and positions change. The history takes it as `gpu_id` or
+   * `disk`. */
+  device_id?: string | null;
   fingerprint: string;
   host: string;
   id: number;
@@ -100,6 +118,9 @@ export type AlertState = "firing" | "resolved";
 
 export interface AnomalyItem {
   device?: string | null;
+  /** Stays the same when names and positions change. The history takes it as `gpu_id` or
+   * `disk`. */
+  device_id?: string | null;
   host: string;
   kind: AlertConditionKind;
   message: string;
@@ -180,6 +201,10 @@ export interface CreateUserRequest {
   username: string;
 }
 
+export interface DiskList {
+  hosts: HostDisks[];
+}
+
 export interface DoctorCheck {
   detail: string;
   name: string;
@@ -231,6 +256,38 @@ export interface EmailSettingsView {
   send_resolved: boolean;
   to: string[];
   username: string;
+}
+
+export interface Filesystem {
+  /** What programs without root can still write. */
+  free_bytes?: number | null;
+  fs_type: string;
+  id: string;
+  /** Absent for file systems without a fixed number of inodes. */
+  inodes_used_pct?: number | null;
+  /** Where it is mounted. User names are cut out. */
+  path: string;
+  /** Tells two paths apart that look the same after names were cut out. */
+  path_key: string;
+  read_only: boolean;
+  removable: boolean;
+  /** Whether `id` was made from the path, because no lasting identity was found. */
+  temporary_id: boolean;
+  total_bytes?: number | null;
+  used_bytes?: number | null;
+  /** Share of `used_bytes + free_bytes`, not rounded. */
+  used_pct?: number | null;
+}
+
+/** One look at the local file systems. Network drives are never part of it. */
+export interface FilesystemScan {
+  /** Whether this is every file system. If not, one that is not listed may still exist. */
+  complete: boolean;
+  /** How often the node looks. */
+  interval_sec: number;
+  items: Filesystem[];
+  /** Node clock when this scan began. The same scan can be in several snapshots. */
+  taken_at: string;
 }
 
 export interface FleetCounts {
@@ -348,7 +405,10 @@ export interface HostBrief {
   data_age_sec?: number | null;
   gpu_count: number;
   host: string;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c?: number | null;
+  max_nvme_temp_c?: number | null;
   mem_pct?: number | null;
   status: HostStatus;
 }
@@ -361,16 +421,28 @@ export interface HostDetail {
   snapshot?: NodeSnapshot | null;
 }
 
+/** The local disks of one host. A part that is absent is not known, for example because the
+ * node is older. It does not mean that there are none. */
+export interface HostDisks {
+  filesystems?: FilesystemScan | null;
+  host: string;
+  nvme?: NvmeScan | null;
+  status: HostStatus;
+}
+
 /** Result of the MCP tool `inspect_host`. Sections that were not asked for are absent. */
 export interface HostInspection {
   alerts?: AlertEvent[] | null;
   cpu?: CpuMetrics | null;
   data_age_sec?: number | null;
+  /** Also absent when the node does not report file systems. */
+  filesystems?: FilesystemScan | null;
   gpus?: GpuMetrics[] | null;
   host: string;
   last_error?: string | null;
   last_seen_at?: string | null;
   memory?: MemoryMetrics | null;
+  nvme?: NvmeScan | null;
   policy?: AlarmPolicy | null;
   sensor_errors: SensorError[];
   status: HostStatus;
@@ -395,8 +467,11 @@ export interface HostRollup {
   id: number;
   last_error?: string | null;
   last_seen_at?: string | null;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c?: number | null;
   max_gpu_util_pct?: number | null;
+  max_nvme_temp_c?: number | null;
   max_vram_pct?: number | null;
   mem_pct?: number | null;
   mem_total_bytes?: number | null;
@@ -427,6 +502,9 @@ export interface MetricHistoryResponse {
   avg?: number | null;
   /** Width of each point. Buckets without samples are left out, so gaps are visible. */
   bucket_sec: number;
+  /** Path of the file system or name of the drive. */
+  disk?: string | null;
+  disk_id?: string | null;
   gpu_id?: string | null;
   gpu_index?: number | null;
   host: string;
@@ -498,21 +576,26 @@ export interface NodeHealth {
   ready: boolean;
   sensor_error_count: number;
   snapshot_age_sec: number | null;
-  /** "starting", "ok", "degraded" (a GPU source stalled) or "stalled". */
+  /** "starting", "ok", "degraded" (a GPU or disk source stalled) or "stalled". */
   status: string;
   uptime_sec: number;
   version: string;
 }
 
 export interface NodeSnapshot {
-  /** Node clock when the newest reading was taken. It stops advancing if sampling stops. */
+  /** Node clock when the newest CPU, memory or GPU reading was taken. It stops advancing
+   * if sampling stops. Disks have their own times. */
   collected_at: string;
   cpu: CpuMetrics;
+  /** Absent if nothing is known: an older node, no scan yet, or not supported. */
+  filesystems?: FilesystemScan | null;
   gpus: GpuMetrics[];
   hostname: string;
   kernel: string;
   memory: MemoryMetrics;
   node_version: string;
+  /** Absent if nothing is known: an older node, no scan yet, or not supported. */
+  nvme?: NvmeScan | null;
   os_pretty: string;
   /** How often this node samples its sensors. */
   sample_interval_sec?: number | null;
@@ -532,14 +615,38 @@ export interface NodeSummary {
   cpu_vendor: CpuVendor;
   gpu_count: number;
   hostname: string;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c: number | null;
   max_gpu_util_pct: number | null;
+  max_nvme_temp_c?: number | null;
   max_vram_pct: number | null;
   mem_total_bytes: number;
   mem_usage_pct: number;
   mem_used_bytes: number;
   schema_version: number;
   sensor_error_count: number;
+}
+
+export interface NvmeDrive {
+  /** The critical temperature the drive reports. */
+  crit_c?: number | null;
+  id: string;
+  model: string;
+  /** The kernel's name, such as "nvme0". It can change at the next start. */
+  name: string;
+  temp_c?: number | null;
+}
+
+/** One look at the NVMe drives inside this machine. */
+export interface NvmeScan {
+  /** Whether this is every drive. If not, one that is not listed may still exist. */
+  complete: boolean;
+  /** How often the node looks. */
+  interval_sec: number;
+  items: NvmeDrive[];
+  /** Node clock when this scan began. The same scan can be in several snapshots. */
+  taken_at: string;
 }
 
 export interface ProbeNodeRequest {

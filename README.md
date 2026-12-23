@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <b>The temperature and load of every CPU and GPU on your Linux machines, on one page.</b><br>
-  You get a Telegram message or an email when one is too hot or a machine stops answering.
+  <b>Temperatures, load and disk space of all your Linux machines, on one page.</b><br>
+  You get a Telegram message or an email when a GPU is too hot, a disk is almost full or a machine stops answering.
 </p>
 
 <p align="center">
@@ -24,12 +24,12 @@
     <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/phone.webp">
     <source media="(max-width: 640px)" srcset="docs/media/tour-phone.webp">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/tour-still.webp">
-    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines and ten GPUs. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alarm appears, and the alarm ends after the GPU has cooled down.">
+    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alarm appears, and the alarm ends after the GPU has cooled down.">
   </picture>
 </a></p>
 
 <p align="center"><sub>
-  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (51 seconds, MP4).<br>
+  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (65 seconds, MP4).<br>
   In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
   The alarm wait was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
 </sub></p>
@@ -39,9 +39,9 @@
 
 ## Is it for you?
 
-**Yes**, if you look after a few Linux machines, at home, in a lab or in a small company, and want to know how warm and how busy their CPUs and GPUs are. You run it yourself: two native programs written in Rust, no Docker, no cloud account.
+**Yes**, if you look after a few Linux machines, at home, in a lab or in a small company, and want to know how warm and how busy their CPUs and GPUs are, and how full their disks. You run it yourself: two native programs written in Rust, no Docker, no cloud account.
 
-**Not today**, if you need Windows or macOS, or want to watch disks, network traffic or single processes. Seebeck reads CPU, memory and GPU, and nothing else.
+**Not today**, if you need Windows or macOS, or want to watch network drives, network traffic or single processes. Seebeck reads CPU, memory, GPU and local disks, and nothing else.
 
 ## What you see
 
@@ -58,13 +58,26 @@ NVIDIA and AMD cards stand side by side, also when one machine has both. A readi
 
 The table also shows GPU memory and power. A second table shows each machine with its CPU temperature, CPU use and memory.
 
+### Local disks and NVMe drives
+
+You see how full each local disk is, and how warm each NVMe drive. Network drives such as NFS and SMB are left out.
+
+<p>
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/media/disks-phone.webp">
+    <img src="docs/media/disks.webp" width="100%" alt="Table of nine disks on five machines with their used and free space. The system disk of forge is 96 % full with 15.8 GiB free, and marked red. A disk of 18.1 TiB on nimbus is 93 % full and not marked, because 1.3 TiB are free.">
+  </picture>
+</p>
+
+A large disk is not reported while much space is left on it: at first, the warning comes at 90 %, but only when no more than 50 GiB are free.
+
 ### What happened before, and on your phone
 
 Choose a period from 15 minutes to 7 days, one machine, or one GPU vendor. The page fits a phone too. Readings are kept for 30 days, unless you choose another time.
 
 <p align="center">
   <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
-  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 92.4 °C, and the active alarm are marked red.">
+  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.9 °C, the fullest disk, at 96 %, and the active alarms are marked red.">
 </p>
 
 ## How it works
@@ -74,7 +87,7 @@ Choose a period from 15 minutes to 7 days, one machine, or one GPU vendor. The p
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/media/how-it-works-phone-dark.svg">
   <source media="(max-width: 640px)" srcset="docs/media/how-it-works-phone-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/how-it-works-dark.svg">
-  <img src="docs/media/how-it-works-light.svg" width="100%" alt="Diagram. The program seebeck-node runs on every machine and reads CPU, memory and GPU. The program seebeck runs on one machine, asks every node, stores the history, checks the limits, sends the alerts and serves the web page. You use it in a browser, through Telegram and email, or from the command line.">
+  <img src="docs/media/how-it-works-light.svg" width="100%" alt="Diagram. The program seebeck-node runs on every machine and reads CPU, memory, GPU and local disks. The program seebeck runs on one machine, asks every node, stores the history, checks the limits, sends the alerts and serves the web page. You use it in a browser, through Telegram and email, or from the command line.">
 </picture>
 </p>
 
@@ -92,9 +105,13 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 | Memory | used and total | `/proc` |
 | NVIDIA GPU | temperature, use, memory, power | NVIDIA's `libnvidia-ml.so.1`, which comes with the driver and is loaded when the node runs |
 | AMD GPU | temperature, hotspot, use, memory, power | the `amdgpu` driver of the Linux kernel (`sysfs` and `hwmon`) |
+| Local disks | used and free space, inodes | the mount table in `/proc`, `/sys`, and `statvfs` |
+| NVMe drives | temperature, and the critical temperature of the drive itself | the `nvme` driver of the Linux kernel (`hwmon`) |
 
 - You do not need ROCm, CUDA or DCGM.
 - One machine can have NVIDIA and AMD cards together.
+- Disks are ext2 to ext4, XFS, Btrfs, F2FS, FAT, exFAT and `ntfs3`, also on LVM, LUKS and Linux RAID. Left out are network drives, also when they look like a disk (iSCSI, for example), and for now ZFS, bcachefs and NTFS through `ntfs-3g`. `seebeck-node doctor` names what it leaves out, and why.
+- Disks need Linux 5.12 or newer.
 - A sensor that fails is reported in a list of errors, `sensor_errors[]`. A value that the hardware does not have is reported separately and is not a fault.
 - A node also answers on `/metrics` in the Prometheus text format.
 
@@ -110,7 +127,7 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 - **No answer is not good news.** When a machine stops answering, its open alerts stay open. An alert about a hot GPU ends only when a new reading shows that the GPU has cooled down.
 - **You hear when it gets worse.** A warning that becomes critical sends a new message at once.
 - **Telegram and email do not depend on each other.** If one of them fails, the other still delivers.
-- **More than heat.** Seebeck also reports machines that are offline, sensors that fail, and a GPU that was there before and is gone.
+- **More than heat.** Seebeck also reports disks that are almost full, machines that are offline, sensors that fail, and a disk or GPU that was there before and is gone.
 
 Useful limits are set from the start. You can change them for all machines or for a single one, and mute alerts while you work on a machine.
 
@@ -168,7 +185,7 @@ The `seebeck` command asks the running monitor. `seebeck check` answers with its
     <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/cli-phone-still.webp">
     <source media="(max-width: 640px)" srcset="docs/media/cli-phone.gif">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/cli-still.webp">
-    <img src="docs/media/cli.gif" width="100%" alt="Terminal recording. seebeck status lists five healthy machines and seebeck check ends with exit code 0. After a fan on atlas stops, seebeck check ends with exit code 11, seebeck alerts names the hot GPU, and seebeck history shows its lowest, average and highest temperature.">
+    <img src="docs/media/cli.gif" width="100%" alt="Terminal recording. seebeck status lists five healthy machines and seebeck check ends with exit code 0. After a fan on atlas stops and a disk on forge fills up, seebeck check ends with exit code 11, seebeck alerts names the full disk and the hot GPU, and seebeck history shows the lowest, average and highest use of the disk.">
   </picture>
 </p>
 
@@ -201,6 +218,8 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | Part | State |
 |---|---|
 | Linux x86-64 with one NVIDIA GPU | **Tested** on a real machine |
+| Local disks | **Tested** with ext4 and FAT on one NVMe drive, beside mounted NFS shares, which it left alone |
+| Btrfs, LVM, LUKS, RAID, SATA and USB disks | Built in, tested only with prepared system files, **not yet on real disks** |
 | Several machines together | Tested with simulated machines |
 | AMD GPUs, several GPUs in one machine, ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
@@ -208,7 +227,7 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
 | Windows x86-64 | Planned after Linux is stable |
 
-If your hardware is in the third row, `seebeck-node doctor` shows what Seebeck can read there. The [platform roadmap](docs/PLATFORM-ROADMAP.md) has the details and the plan for Windows.
+If your hardware is in a row that says "not yet", `seebeck-node doctor` shows what Seebeck can read there. The [platform roadmap](docs/PLATFORM-ROADMAP.md) has the details and the plan for Windows.
 
 ## Documentation
 

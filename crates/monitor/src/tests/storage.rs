@@ -4,7 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::*;
-use crate::fleet::{GpuChoice, ReadScope};
+use crate::fleet::{DeviceChoice, ReadScope};
+use crate::storage::history::SeriesOf;
 use crate::storage::{StorageError, db_time, parse_dt};
 
 const V1: &str = include_str!("fixtures/v1.sql");
@@ -76,6 +77,35 @@ fn a_backup_that_was_interrupted_is_made_again() {
         .query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))
         .unwrap();
     assert_eq!(nodes, 2);
+}
+
+#[test]
+fn a_version_3_database_keeps_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monitor.db");
+    let v3 = include_str!("fixtures/v3.sql");
+    Connection::open(&path).unwrap().execute_batch(v3).unwrap();
+    let storage = Storage::open(&path).unwrap();
+    let count = |table: &str| -> u32 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        Connection::open(&path)
+            .unwrap()
+            .query_row(&sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    for (table, rows) in [
+        ("nodes", 1),
+        ("node_overrides", 1),
+        ("host_samples", 1),
+        ("gpu_samples", 1),
+        ("alerts", 2),
+        ("silences", 1),
+        ("announcements", 3),
+        ("notifications", 3),
+    ] {
+        assert_eq!(count(table), rows, "{table}");
+    }
+    assert_eq!(storage.list_nodes().unwrap()[0].config.name, "rig-01");
 }
 
 /// The same, after `change`.
@@ -166,7 +196,9 @@ fn history_can_be_read_while_the_database_is_busy() {
     };
     wait_busy.recv().unwrap();
     let started = std::time::Instant::now();
-    let series = storage.query_series(1, "cpu_temp_c", None, 0, 60).unwrap();
+    let series = storage
+        .query_series(SeriesOf::Host(1), "cpu_temp_c", 0, 60)
+        .unwrap();
     assert_eq!(series.samples, 2);
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
     drop(done);
@@ -192,13 +224,15 @@ fn v1_gpu_history_is_attached_to_the_card_at_that_position() {
     let (_dir, path) = v1_database();
     let storage = Storage::open(&path).unwrap();
     let max = |id| {
-        let series = storage.query_series(1, "gpu_temp_c", Some(id), 0, 60);
+        let series = storage.query_series(SeriesOf::Gpu(1, id), "gpu_temp_c", 0, 60);
         series.unwrap().max
     };
     assert_eq!(max("GPU-aaaa"), Some(60.0));
     assert_eq!(max("GPU-bbbb"), Some(70.0));
     assert_eq!(max("index:5"), Some(80.0));
-    let host = storage.query_series(1, "cpu_temp_c", None, 0, 60).unwrap();
+    let host = storage
+        .query_series(SeriesOf::Host(1), "cpu_temp_c", 0, 60)
+        .unwrap();
     assert_eq!(host.samples, 2);
 }
 
@@ -300,7 +334,7 @@ async fn renaming_a_node_keeps_everything_and_deleting_removes_it() {
     assert!(detail.active_alerts[0].silenced);
     let history = b
         .core
-        .query_history("lab-01", "cpu_temp_c", GpuChoice::default(), "1h", 60);
+        .query_history("lab-01", "cpu_temp_c", DeviceChoice::default(), "1h", 60);
     assert_eq!(history.unwrap().samples, 2);
 
     b.core.delete_node(id).unwrap();
@@ -400,7 +434,7 @@ async fn old_data_is_removed_by_age() {
         let h = b
             .core
             .storage
-            .query_series(1, "cpu_temp_c", None, 0, 60)
+            .query_series(SeriesOf::Host(1), "cpu_temp_c", 0, 60)
             .unwrap();
         (h.samples, b.core.list_alerts(None, None, 10).unwrap().len())
     };

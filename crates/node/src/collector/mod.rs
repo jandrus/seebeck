@@ -1,19 +1,29 @@
 pub mod amd_drm;
+pub mod block;
+pub mod disks;
+pub mod filesystems;
 pub mod hwmon;
+pub mod mounts;
 pub mod nvidia_nvml;
+pub mod nvme;
 pub mod pci_ids;
 pub mod procfs;
 
 use jiff::Timestamp;
 use seebeck_protocol::{
-    CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, GpuMetrics, GpuVendor, MemoryMetrics,
-    NodeSnapshot, SCHEMA_VERSION, SensorError, UnsupportedReading,
+    CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, FilesystemScan, GpuMetrics, GpuVendor,
+    MemoryMetrics, NodeSnapshot, NvmeScan, SCHEMA_VERSION, SensorError, UnsupportedReading,
 };
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use amd_drm::AmdDrmReader;
+use disks::Note;
+pub use disks::{DiskScans, DiskSource, Disks};
+use filesystems::FilesystemReader;
 use hwmon::HwmonReader;
 use nvidia_nvml::NvmlReader;
+use nvme::NvmeReader;
 use procfs::{CpuJiffies, ProcfsReader, cpu_usage_delta};
 
 /// Everything read from the machine itself: identity, CPU and memory.
@@ -50,10 +60,27 @@ pub trait GpuSource: Send + Sync {
     fn read_gpus(&self) -> GpuSample;
 }
 
-/// Reads this machine's hardware. OS-specific access sits behind the two source traits.
+/// How long the command line waits for the disks.
+const DISK_LIMIT: Duration = Duration::from_secs(5);
+
+/// Error code of a source that no longer answers.
+pub const STALLED: &str = "collector_stalled";
+
+pub fn stalled(component: &str, at: Option<&str>) -> SensorError {
+    let place = at.map(|at| format!(" at {at}")).unwrap_or_default();
+    SensorError {
+        component: component.into(),
+        code: STALLED.into(),
+        device: None,
+        message: format!("Reading {component} has stopped responding{place}"),
+    }
+}
+
+/// Reads this machine's hardware. OS-specific access sits behind the source traits.
 pub struct TelemetryCollector {
     host: Arc<dyn HostSource>,
     gpus: Vec<Arc<dyn GpuSource>>,
+    disks: Disks,
     hostname_override: Option<String>,
 }
 
@@ -66,6 +93,10 @@ impl TelemetryCollector {
                 Arc::new(NvmlReader::default()),
                 Arc::new(AmdDrmReader::default()),
             ],
+            Disks {
+                filesystems: Arc::new(FilesystemReader::default()),
+                nvme: Arc::new(NvmeReader::default()),
+            },
             hostname_override,
         )
     }
@@ -73,11 +104,13 @@ impl TelemetryCollector {
     pub fn new(
         host: Arc<dyn HostSource>,
         gpus: Vec<Arc<dyn GpuSource>>,
+        disks: Disks,
         hostname_override: Option<String>,
     ) -> Self {
         Self {
             host,
             gpus,
+            disks,
             hostname_override: hostname_override.filter(|s| !s.trim().is_empty()),
         }
     }
@@ -90,21 +123,31 @@ impl TelemetryCollector {
         sample
     }
 
+    pub fn disks(&self) -> &Disks {
+        &self.disks
+    }
+
     pub fn gpu_sources(&self) -> &[Arc<dyn GpuSource>] {
         &self.gpus
     }
 
-    /// Reads every source once, in turn.
+    /// Reads every source once. CPU usage needs an earlier reading to compare with.
     pub fn collect(&self) -> NodeSnapshot {
+        self.collect_with(self.disks.look_once(DISK_LIMIT))
+    }
+
+    fn collect_with(&self, disks: DiskScans) -> NodeSnapshot {
         let gpus = self.gpus.iter().map(|g| g.read_gpus()).collect();
-        assemble(self.read_host(), gpus, Timestamp::now(), None)
+        assemble(self.read_host(), gpus, disks, Timestamp::now(), None)
     }
 
     pub fn doctor(&self) -> DoctorReport {
-        // Warm CPU jiffies sample once so doctor can verify cpu_usage_pct too
-        let _ = self.collect();
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let snap = self.collect();
+        // The first reading of the CPU counters, so that usage can be checked as well.
+        let _ = self.read_host();
+        let disks = self.disks.look_once(DISK_LIMIT);
+        std::thread::sleep(Duration::from_millis(120));
+        let notes = disks.notes();
+        let snap = self.collect_with(disks);
 
         let mut checks = Vec::new();
         checks.push(DoctorCheck {
@@ -178,6 +221,8 @@ impl TelemetryCollector {
             },
         });
 
+        checks.extend(disk_checks(&snap, &notes));
+
         for u in &snap.unsupported {
             checks.push(DoctorCheck {
                 name: format!("unsupported:{}", u.reading),
@@ -215,10 +260,65 @@ impl TelemetryCollector {
     }
 }
 
+/// What `doctor` says about the disks: how full they are, and what is not in the list.
+fn disk_checks(snap: &NodeSnapshot, notes: &[Note]) -> Vec<DoctorCheck> {
+    let check = |name: &str, complete: bool, items: Vec<String>| {
+        let list = items.join("; ");
+        DoctorCheck {
+            name: name.into(),
+            status: if complete {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
+            detail: match (items.len(), complete) {
+                (0, true) => "None".into(),
+                (_, true) => list,
+                (_, false) => format!("The list is not complete: {list}"),
+            },
+        }
+    };
+    let mut checks = Vec::new();
+    if let Some(scan) = &snap.filesystems {
+        let each = scan.items.iter().map(|f| {
+            let used = f.used_pct.map(|p| format!("{p:.1}% used"));
+            let used = used.unwrap_or_else(|| "not read".into());
+            format!("{} ({}, {used})", f.path, f.fs_type)
+        });
+        checks.push(check("filesystems", scan.complete, each.collect()));
+    }
+    if let Some(scan) = &snap.nvme {
+        let each = scan.items.iter().map(|d| {
+            let temp = d.temp_c.map(|t| format!("{t:.1}°C"));
+            let temp = temp.unwrap_or_else(|| "no temperature".into());
+            format!("{} ({}, {temp})", d.name, d.model)
+        });
+        checks.push(check("nvme_drives", scan.complete, each.collect()));
+    }
+    let listed = |name: &str| {
+        let mut disks = snap.filesystems.iter().flat_map(|s| &s.items);
+        disks.any(|f| f.path == name)
+    };
+    checks.extend(notes.iter().map(|note| {
+        let (name, status) = if listed(&note.name) {
+            ("disk_not_read", CheckStatus::Warn)
+        } else {
+            ("disk_left_out", CheckStatus::Ok)
+        };
+        DoctorCheck {
+            name: name.into(),
+            status,
+            detail: format!("{}: {}", note.name, note.reason),
+        }
+    }));
+    checks
+}
+
 /// Combines the sources' samples into one snapshot.
 pub fn assemble(
     host: HostSample,
     gpu_samples: Vec<GpuSample>,
+    disks: DiskScans,
     collected_at: Timestamp,
     sample_interval_sec: Option<u64>,
 ) -> NodeSnapshot {
@@ -230,6 +330,26 @@ pub fn assemble(
         sensor_errors.extend(sample.errors);
         unsupported.extend(sample.unsupported);
     }
+    let filesystems = disks.filesystems.and_then(|scan| {
+        sensor_errors.extend(scan.sample.errors);
+        unsupported.extend(scan.sample.unsupported);
+        Some(FilesystemScan {
+            taken_at: scan.taken_at,
+            interval_sec: scan.interval_sec,
+            complete: scan.sample.complete,
+            items: scan.sample.items?,
+        })
+    });
+    let nvme = disks.nvme.and_then(|scan| {
+        sensor_errors.extend(scan.sample.errors);
+        unsupported.extend(scan.sample.unsupported);
+        Some(NvmeScan {
+            taken_at: scan.taken_at,
+            interval_sec: scan.interval_sec,
+            complete: scan.sample.complete,
+            items: scan.sample.items?,
+        })
+    });
     // Display position across drivers. `GpuMetrics::stable_id` is the identity.
     for (i, gpu) in gpus.iter_mut().enumerate() {
         gpu.index = i as u32;
@@ -246,6 +366,8 @@ pub fn assemble(
         cpu: host.cpu,
         memory: host.memory,
         gpus,
+        filesystems,
+        nvme,
         sensor_errors,
         unsupported,
     }

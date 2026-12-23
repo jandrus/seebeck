@@ -46,10 +46,18 @@ export const api = {
 
   summary: () => get<wire.FleetSummary>("summary"),
   gpus: async () => (await get<wire.GpuList>("gpus")).gpus,
+  disks: async () => (await get<wire.DiskList>("disks")).hosts,
   alerts: async () => (await get<wire.AlertList>("alerts?state=all&limit=200")).alerts,
-  history: (host: string, metric: string, window: string, points: number, gpuIndex?: number) => {
+  history: (
+    host: string,
+    metric: string,
+    window: string,
+    points: number,
+    of: { gpu?: number; disk?: string } = {}
+  ) => {
     const query = new URLSearchParams({ metric, window, points: String(points) });
-    if (gpuIndex !== undefined) query.set("gpu_index", String(gpuIndex));
+    if (of.gpu !== undefined) query.set("gpu_index", String(of.gpu));
+    if (of.disk !== undefined) query.set("disk", of.disk);
     return get<wire.MetricHistoryResponse>(`hosts/${enc(host)}/history?${query}`);
   },
 

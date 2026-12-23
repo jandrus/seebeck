@@ -3,9 +3,10 @@
 use jiff::{SignedDuration, Timestamp};
 use seebeck_protocol::{
     AlarmPolicy, AlertEvent, AlertSeverity, AnomalyItem, CompareHostEntry, CompareHostsResult,
-    CpuVendor, FleetCounts, FleetGpuEntry, FleetOverview, FleetStatus, FleetSummary, GpuMetrics,
-    GpuVendor, HostBrief, HostDetail, HostRollup, HostStatus, MetricHistoryResponse, MonitorHealth,
-    MonitorSettingsView, SCHEMA_VERSION, SensorMatch, SensorSearchResult, UserView,
+    CpuVendor, DiskList, FleetCounts, FleetGpuEntry, FleetOverview, FleetStatus, FleetSummary,
+    GpuMetrics, GpuVendor, HostBrief, HostDetail, HostDisks, HostRollup, HostStatus,
+    MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeSnapshot, SCHEMA_VERSION,
+    SensorMatch, SensorSearchResult, UserView,
 };
 use std::collections::HashMap;
 
@@ -14,7 +15,8 @@ use crate::core::{MonitorCore, problem};
 use crate::rules;
 use crate::storage::StorageError;
 use crate::storage::alerts::FiringAlert;
-use crate::storage::history::is_gpu_metric;
+use crate::storage::disks::DiskKind;
+use crate::storage::history::{MetricScope, Series, SeriesOf, metric_scope};
 use crate::storage::nodes::NodeRuntime;
 
 /// Which private details a caller may see in otherwise public answers.
@@ -44,11 +46,21 @@ impl ReadScope {
     }
 }
 
-/// Which GPU a history query is about.
+/// Which GPU or disk a history query is about.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct GpuChoice<'a> {
-    pub index: Option<u32>,
-    pub id: Option<&'a str>,
+pub struct DeviceChoice<'a> {
+    pub gpu_index: Option<u32>,
+    pub gpu_id: Option<&'a str>,
+    /// Id, path of a file system or name of a drive.
+    pub disk: Option<&'a str>,
+}
+
+/// The disk that a history query means.
+struct ChosenDisk {
+    id: String,
+    name: String,
+    /// Its row in the database, if it was ever read.
+    row: Option<i64>,
 }
 
 /// Anomalies shown in the concise overview.
@@ -176,6 +188,8 @@ impl MonitorCore {
                     mem_pct: h.mem_pct,
                     gpu_count: h.gpu_count,
                     max_gpu_temp_c: h.max_gpu_temp_c,
+                    max_disk_used_pct: h.max_disk_used_pct,
+                    max_nvme_temp_c: h.max_nvme_temp_c,
                     data_age_sec: h.data_age_sec,
                 })
                 .collect(),
@@ -214,6 +228,29 @@ impl MonitorCore {
         Ok(out)
     }
 
+    /// The local disks of one host, or of all. Hosts that say nothing about disks are
+    /// listed too, so that they are not taken for hosts without any.
+    pub fn list_disks(&self, host: Option<&str>) -> Result<DiskList, StorageError> {
+        let mut fleet = self.load_fleet()?;
+        if let Some(name) = host {
+            let index = find_host(&fleet, name)?;
+            fleet.hosts = vec![fleet.hosts.swap_remove(index)];
+        }
+        let hosts = fleet.hosts.into_iter().map(|h| {
+            let snap = h.node.latest_snapshot;
+            let (filesystems, nvme) = snap.map(|s| (s.filesystems, s.nvme)).unwrap_or_default();
+            HostDisks {
+                host: h.node.config.name,
+                status: h.status,
+                filesystems,
+                nvme,
+            }
+        });
+        Ok(DiskList {
+            hosts: hosts.collect(),
+        })
+    }
+
     pub fn inspect_host(&self, host: &str, scope: ReadScope) -> Result<HostDetail, StorageError> {
         let now = self.now();
         let mut fleet = self.load_fleet()?;
@@ -240,7 +277,7 @@ impl MonitorCore {
         &self,
         host: &str,
         metric: &str,
-        gpu: GpuChoice<'_>,
+        device: DeviceChoice<'_>,
         window: &str,
         max_points: usize,
     ) -> Result<MetricHistoryResponse, StorageError> {
@@ -250,27 +287,36 @@ impl MonitorCore {
             .into_iter()
             .find(|n| n.config.name == host)
             .ok_or_else(|| StorageError::NotFound(format!("host '{host}'")))?;
-        let (gpu_index, gpu_id) = if is_gpu_metric(metric)? {
-            let (index, id) = self.choose_gpu(&node, gpu)?;
-            (index, Some(id))
-        } else {
-            (None, None)
+        let (mut gpu_index, mut gpu_id, mut disk) = (None, None, None);
+        let of = match metric_scope(metric)? {
+            MetricScope::Host => Some(SeriesOf::Host(node.config.id)),
+            MetricScope::Gpu => {
+                let (index, id) = self.choose_gpu(&node, device)?;
+                gpu_index = index;
+                let id: &str = gpu_id.insert(id);
+                Some(SeriesOf::Gpu(node.config.id, id))
+            }
+            MetricScope::Disk(kind) => {
+                let chosen = disk.insert(choose_disk(&node, kind, device.disk)?);
+                chosen.row.map(SeriesOf::Disk)
+            }
         };
 
         let window_sec = parse_window(window)?.as_secs();
         let bucket_sec = (window_sec as u64).div_ceil(max_points.clamp(1, 1000) as u64);
-        let series = self.storage.query_series(
-            node.config.id,
-            metric,
-            gpu_id.as_deref(),
-            self.now().as_second() - window_sec,
-            bucket_sec,
-        )?;
+        let since = self.now().as_second() - window_sec;
+        let series = match of {
+            Some(of) => self.storage.query_series(of, metric, since, bucket_sec)?,
+            None => Series::default(),
+        };
+        let (disk_id, disk) = disk.map(|d| (d.id, d.name)).unzip();
         Ok(MetricHistoryResponse {
             host: host.into(),
             metric: metric.into(),
             gpu_index,
             gpu_id,
+            disk_id,
+            disk,
             window: window.into(),
             bucket_sec,
             samples: series.samples,
@@ -287,7 +333,7 @@ impl MonitorCore {
     fn choose_gpu(
         &self,
         node: &NodeRuntime,
-        choice: GpuChoice<'_>,
+        choice: DeviceChoice<'_>,
     ) -> Result<(Option<u32>, String), StorageError> {
         let host = &node.config.name;
         let present: Vec<(u32, String)> = node
@@ -296,7 +342,7 @@ impl MonitorCore {
             .flat_map(|s| &s.gpus)
             .map(|g| (g.index, node.gpu_id(g)))
             .collect();
-        if let Some(id) = choice.id {
+        if let Some(id) = choice.gpu_id {
             let index = present.iter().find(|(_, i)| i == id).map(|(n, _)| *n);
             let known = index.is_some() || node.baseline_gpus.iter().any(|b| b.id == id);
             return match known {
@@ -313,7 +359,7 @@ impl MonitorCore {
                 false => format!("it has {}", list.join(", ")),
             }
         };
-        match choice.index {
+        match choice.gpu_index {
             Some(index) => {
                 let id = match present.iter().find(|(n, _)| *n == index) {
                     Some((_, id)) => Some(id.clone()),
@@ -336,13 +382,13 @@ impl MonitorCore {
         }
     }
 
-    /// Ranks hosts or GPUs by a current reading, highest first.
+    /// Ranks hosts, GPUs or disks by a current reading, highest first.
     pub fn compare_hosts(
         &self,
         metric: &str,
         limit: usize,
     ) -> Result<CompareHostsResult, StorageError> {
-        let gpu_metric = is_gpu_metric(metric)?;
+        let scope = metric_scope(metric)?;
         let fleet = self.load_fleet()?;
         let mut entries = Vec::new();
         for h in fleet.hosts.iter().filter(|h| h.status.is_reporting()) {
@@ -360,19 +406,38 @@ impl MonitorCore {
                     });
                 }
             };
-            if gpu_metric {
-                for g in &snap.gpus {
-                    add(Some(gpu_label(g)), gpu_reading(g, metric));
+            match scope {
+                MetricScope::Gpu => {
+                    for g in &snap.gpus {
+                        add(Some(gpu_label(g)), gpu_reading(g, metric));
+                    }
                 }
-            } else {
-                let value = match metric {
-                    "cpu_temp_c" => snap.cpu.temp_c,
-                    "cpu_pct" => snap.cpu.usage_pct,
-                    "mem_pct" => (snap.memory.total_bytes > 0).then_some(snap.memory.usage_pct),
-                    "latency_ms" => h.node.last_latency_ms.map(|v| v as f64),
-                    _ => None,
-                };
-                add(Some(snap.cpu.model.clone()), value);
+                MetricScope::Disk(DiskKind::Filesystem) => {
+                    let disks = snap.filesystems.iter().flat_map(|s| &s.items);
+                    for f in disks.filter(|f| !f.removable) {
+                        let value = match metric {
+                            "disk_used_pct" => f.used_pct,
+                            _ => f.inodes_used_pct,
+                        };
+                        add(Some(f.path.clone()), value);
+                    }
+                }
+                MetricScope::Disk(DiskKind::Nvme) => {
+                    for d in snap.nvme.iter().flat_map(|s| &s.items) {
+                        add(Some(format!("{} ({})", d.name, d.model)), d.temp_c);
+                    }
+                }
+                MetricScope::Host => {
+                    let memory = &snap.memory;
+                    let value = match metric {
+                        "cpu_temp_c" => snap.cpu.temp_c,
+                        "cpu_pct" => snap.cpu.usage_pct,
+                        "mem_pct" => (memory.total_bytes > 0).then_some(memory.usage_pct),
+                        "latency_ms" => h.node.last_latency_ms.map(|v| v as f64),
+                        _ => None,
+                    };
+                    add(Some(snap.cpu.model.clone()), value);
+                }
             }
         }
         entries.sort_by(|a, b| b.value.total_cmp(&a.value));
@@ -607,6 +672,8 @@ fn rollup(h: &FleetHost, scope: ReadScope, now: Timestamp) -> HostRollup {
         max_gpu_temp_c: highest(|g| g.temp_c),
         max_gpu_util_pct: highest(|g| g.util_pct),
         max_vram_pct: highest(|g| g.vram_pct),
+        max_disk_used_pct: snap.and_then(NodeSnapshot::max_disk_used_pct),
+        max_nvme_temp_c: snap.and_then(NodeSnapshot::max_nvme_temp_c),
         sensor_error_count: snap.map_or(0, |s| s.sensor_errors.len()),
         scrape_latency_ms: node.last_latency_ms,
         last_seen_at: node.last_seen_at,
@@ -624,6 +691,7 @@ fn anomaly(a: &AlertEvent) -> AnomalyItem {
         kind: a.kind,
         metric: a.metric.clone(),
         device: a.device.clone(),
+        device_id: a.device_id.clone(),
         value: a.value,
         threshold: a.threshold,
         message: a.message.clone(),
@@ -631,6 +699,74 @@ fn anomaly(a: &AlertEvent) -> AnomalyItem {
         no_data: a.no_data,
         silenced: a.silenced,
     }
+}
+
+/// Finds the disk that `wanted` means: an id, a path or the name of a drive. What is in
+/// the host now comes first, then what was there earlier.
+fn choose_disk(
+    node: &NodeRuntime,
+    kind: DiskKind,
+    wanted: Option<&str>,
+) -> Result<ChosenDisk, StorageError> {
+    let host = &node.config.name;
+    let snap = node.latest_snapshot.as_ref();
+    let present: Vec<(&str, &str)> = match kind {
+        DiskKind::Filesystem => {
+            let items = snap.iter().flat_map(|s| &s.filesystems);
+            let items = items.flat_map(|s| &s.items);
+            items.map(|f| (f.id.as_str(), f.path.as_str())).collect()
+        }
+        DiskKind::Nvme => {
+            let items = snap.iter().flat_map(|s| &s.nvme).flat_map(|s| &s.items);
+            items.map(|d| (d.id.as_str(), d.name.as_str())).collect()
+        }
+    };
+    let known: Vec<_> = node.disks.iter().filter(|d| d.kind == kind).collect();
+    let earlier: Vec<(&str, &str)> = known.iter().map(|d| (&*d.id, &*d.name)).collect();
+    let chosen = |(id, name): (&str, &str)| ChosenDisk {
+        id: id.into(),
+        name: name.into(),
+        row: known.iter().find(|d| d.id == id).map(|d| d.row),
+    };
+    let names = || {
+        let names: Vec<&str> = present.iter().map(|(_, name)| *name).collect();
+        match names.is_empty() {
+            true => "it has none".to_string(),
+            false => format!("it has {}", names.join(", ")),
+        }
+    };
+
+    let Some(wanted) = wanted else {
+        return match present[..] {
+            [only] => Ok(chosen(only)),
+            _ => Err(StorageError::Validation(format!(
+                "choose a disk of host '{host}' with disk ({})",
+                names()
+            ))),
+        };
+    };
+    for list in [&present, &earlier] {
+        if let Some(found) = list.iter().find(|(id, _)| *id == wanted) {
+            return Ok(chosen(*found));
+        }
+        let same: Vec<_> = list.iter().filter(|(_, name)| *name == wanted).collect();
+        match same[..] {
+            [] => {}
+            [only] => return Ok(chosen(*only)),
+            _ => {
+                let ids: Vec<&str> = same.iter().map(|(id, _)| *id).collect();
+                return Err(StorageError::Validation(format!(
+                    "host '{host}' has had several disks called '{wanted}'; choose one by its \
+                     id: {}",
+                    ids.join(", ")
+                )));
+            }
+        }
+    }
+    Err(StorageError::NotFound(format!(
+        "disk '{wanted}' on host '{host}' ({})",
+        names()
+    )))
 }
 
 fn find_host(fleet: &Fleet, name: &str) -> Result<usize, StorageError> {

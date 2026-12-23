@@ -18,6 +18,7 @@ use crate::delivery::Outboxes;
 use crate::email::Mailer;
 use crate::poller::NodeFetcher;
 use crate::rules::PollOutcome;
+use crate::storage::disks::NewScans;
 use crate::storage::nodes::NodeRuntime;
 use crate::storage::users::{NewUser, UserChange};
 use crate::storage::{Retention, Storage, StorageError};
@@ -163,14 +164,14 @@ impl MonitorCore {
                 Ok(r) => self
                     .storage
                     .record_poll_success(id, &r.snapshot, r.latency_ms, now)
-                    .map(|new| match new {
-                        true => PollOutcome::NewSample,
-                        false => PollOutcome::SameSample,
+                    .map(|recorded| match recorded.new_sample {
+                        true => (PollOutcome::NewSample, recorded.new_scans),
+                        false => (PollOutcome::SameSample, recorded.new_scans),
                     }),
                 Err(e) => self
                     .storage
                     .record_poll_failure(id, e, now)
-                    .map(|()| PollOutcome::Failed),
+                    .map(|()| (PollOutcome::Failed, NewScans::default())),
             };
             match recorded {
                 Ok(outcome) => {
@@ -435,7 +436,9 @@ impl MonitorCore {
     }
 
     pub fn reset_node_baseline(&self, id: i64) -> Result<(), StorageError> {
-        self.storage.reset_node_baseline(id)
+        self.storage.reset_node_baseline(id)?;
+        self.poll_soon.notify_one();
+        Ok(())
     }
 
     pub fn list_alerts(

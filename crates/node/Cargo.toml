@@ -15,9 +15,11 @@ clap.workspace = true
 ipnet = "2"
 jiff.workspace = true
 nvml-wrapper = "0.13"
+rustix = { version = "1", features = ["fs"] }
 sd-notify = "0.5"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

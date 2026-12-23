@@ -126,6 +126,7 @@ pub fn queued(id: i64, message: &str) -> QueuedNotification {
             fingerprint: String::new(),
             host: "rig <1> & co".into(),
             device: None,
+            device_id: None,
             kind: AlertConditionKind::CpuTemp,
             severity: AlertSeverity::Critical,
             state: AlertState::Firing,

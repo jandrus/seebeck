@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { diskAlert, diskSources, fullest, fullness, shortened, size } from "../src/disks.ts";
 import { flag, html } from "../src/dom.ts";
-import { changedFields, editOverride, editPolicy, policyDifferences, readPolicy } from "../src/policy.ts";
+import {
+  changedFields,
+  editOverride,
+  editPolicy,
+  LEVEL_RULES,
+  OTHER_RULES,
+  policyDifferences,
+  readPolicy,
+} from "../src/policy.ts";
 import { axisTicks, colorSlots, segments, windowSeconds } from "../src/series.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
@@ -89,4 +99,76 @@ test("saving changes only what was edited, whatever happened to the limits meanw
   const own = { cpu_temp: { warn: 65, crit: null }, gpu_temp: { warn: 50 }, hysteresis_c: 1 } as never;
   const back = { gpu_temp: { warn: 80 }, hysteresis_c: 3 } as never;
   assert.deepEqual(editOverride(own, now, back), { cpu_temp: { warn: 65 }, hysteresis_c: 3 });
+});
+
+test("every limit can be edited on the page", () => {
+  const shown = [
+    ...LEVEL_RULES.flatMap((r) => [r.key, ...(r.fields ?? []).map((f) => f.key)]),
+    ...OTHER_RULES.flatMap((r) => [...(r.enabled ? [r.enabled] : []), ...r.fields.map((f) => f.key)]),
+  ].sort();
+  const types = readFileSync(new URL("../src/protocol.gen.ts", import.meta.url), "utf8");
+  const policy = /export interface AlarmPolicy \{([^}]*)\}/.exec(types)?.[1] ?? "";
+  const known = [...policy.matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]).sort();
+  assert.ok(known.length > 20);
+  assert.deepEqual(shown, known);
+});
+
+const disk = (id: string, path: string, used_pct: number | null, removable = false) =>
+  ({ id, path, path_key: id, used_pct, removable }) as never;
+const hostWith = (host: string, items: never[], drives: never[] = []) =>
+  ({ host, status: "online", filesystems: { items }, nvme: { items: drives } }) as never;
+const diskFull = (host: string, device_id: string, severity: string) =>
+  ({ host, device_id, severity, kind: "disk_space", device: "/home/…" }) as never;
+
+test("sizes have a unit that fits", () => {
+  const gib = 1024 ** 3;
+  assert.deepEqual(
+    [0, 25 * 1024 ** 2, gib, 41.2 * gib, 1023 * gib, 20 * 1024 * gib].map(size),
+    ["0.0 MiB", "25.0 MiB", "1.0 GiB", "41.2 GiB", "1023.0 GiB", "20.0 TiB"]
+  );
+});
+
+test("a disk is 100 % full only when nothing is left", () => {
+  assert.deepEqual([0, 44.4, 98.96, 99.0, 99.97, 100].map(fullness), ["0%", "44%", "99%", "99.0%", "99.9%", "100%"]);
+});
+
+test("a long path keeps its beginning and end", () => {
+  assert.equal(shortened("/srv/data"), "/srv/data");
+  const short = shortened(`/srv/${"x".repeat(100)}/data`);
+  assert.equal([...short].length, 36);
+  assert.ok(short.startsWith("/srv/") && short.endsWith("/data"));
+});
+
+test("a disk has a colour only because of its own alert", () => {
+  const alerts = [diskFull("a", "1", "critical")];
+  // The same path on the page, but another disk. And 99 % says nothing by itself.
+  assert.equal(diskAlert(alerts, "a", "disk_space", "2"), null);
+  assert.equal(diskAlert(alerts, "b", "disk_space", "1"), null);
+  assert.equal(diskAlert(alerts, "a", "disk_inodes", "1"), null);
+  assert.equal(diskAlert(alerts, "a", "disk_space", "1"), "critical");
+});
+
+test("the card shows the disk that needs attention", () => {
+  const hosts = [
+    hostWith("a", [disk("1", "/", 40), disk("2", "/large", 99), disk("usb", "/stick", 100, true)]),
+    hostWith("b", [disk("3", "/small", 91), disk("4", "/tiny", 95), disk("5", "/closed", null)]),
+    { host: "old", status: "online" } as never,
+  ];
+  assert.equal(fullest(hosts, [])?.disk.path, "/large");
+  assert.equal(fullest(hosts, [diskFull("b", "3", "warning")])?.disk.path, "/small");
+  const both = [diskFull("b", "3", "warning"), diskFull("b", "4", "critical")];
+  assert.deepEqual([fullest(hosts, both)?.disk.path, fullest(hosts, both)?.level], ["/tiny", "critical"]);
+  assert.equal(fullest([], []), undefined);
+});
+
+test("lines of a disk chart are told apart by identity", () => {
+  const hosts = [
+    hostWith("a", [disk("1", "/home/…", 40), disk("2", "/home/…", 50), disk("usb", "/stick", 9, true)], [
+      { id: "n1", name: "nvme0" } as never,
+    ]),
+  ];
+  const used = diskSources(hosts, "disk_used_pct");
+  assert.deepEqual(used.map((s) => s.key), ["a/disk_used_pct/1", "a/disk_used_pct/2"]);
+  assert.deepEqual(used.map((s) => s.disk), ["1", "2"]);
+  assert.deepEqual(diskSources(hosts, "nvme_temp_c").map((s) => s.label), ["a nvme0"]);
 });

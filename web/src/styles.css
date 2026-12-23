@@ -217,11 +217,14 @@ body {
 /* Panels & KPIs */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1280px) {
+  .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -270,6 +273,8 @@ body {
 
 /* Tables */
 .table-wrap { width: 100%; overflow-x: auto; }
+
+.table-note { padding: 8px 12px; }
 
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 
@@ -342,6 +347,13 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 .fill-warning { background: linear-gradient(90deg, #d97706, #ff9830); }
 .fill-critical { background: linear-gradient(90deg, #dc2626, #f2495c); }
 .fill-ram { background: linear-gradient(90deg, #2563eb, #5794f2); }
+@media (max-width: 640px) {
+  /* The number matters more than its bar, so the path gets the space of the bar. */
+  td.path { white-space: normal; overflow-wrap: anywhere; min-width: 125px; }
+  td.path + td .gauge { min-width: 0; }
+  td.path + td .gauge-track { display: none; }
+}
+.fill-disk { background: linear-gradient(90deg, #0f766e, #2dd4bf); }
 .fill-vram { background: linear-gradient(90deg, #7e22ce, #b877d9); }
 .gauge-val { min-width: 38px; text-align: right; font-weight: 600; font-size: 12px; }
 .gauge-sub { min-width: 82px; text-align: right; font-size: 11px; color: var(--text-muted); }

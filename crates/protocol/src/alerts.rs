@@ -31,6 +31,11 @@ pub enum AlertConditionKind {
     GpuUsageHigh,
     GpuUsageIdle,
     GpuVramUsage,
+    DiskSpace,
+    DiskInodes,
+    /// A file system that was there before is not mounted any more.
+    DiskNotMounted,
+    NvmeTemp,
     HostOffline,
     SensorError,
     HardwareDropped,
@@ -59,6 +64,10 @@ impl AlertConditionKind {
             Self::GpuUsageHigh => "gpu_usage_high",
             Self::GpuUsageIdle => "gpu_usage_idle",
             Self::GpuVramUsage => "gpu_vram_usage",
+            Self::DiskSpace => "disk_space",
+            Self::DiskInodes => "disk_inodes",
+            Self::DiskNotMounted => "disk_not_mounted",
+            Self::NvmeTemp => "nvme_temp",
             Self::HostOffline => "host_offline",
             Self::SensorError => "sensor_error",
             Self::HardwareDropped => "hardware_dropped",
@@ -75,6 +84,10 @@ pub struct AlertEvent {
     pub host: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Stays the same when names and positions change. The history takes it as `gpu_id` or
+    /// `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     pub kind: AlertConditionKind,
     pub severity: AlertSeverity,
     pub state: AlertState,

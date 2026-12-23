@@ -2,6 +2,7 @@
 //! other local programs use the socket (see `client.rs`).
 
 pub mod alerts;
+pub mod disks;
 pub mod email;
 pub mod history;
 pub mod nodes;
@@ -248,6 +249,7 @@ impl Storage {
         self.transaction(|tx| {
             let mut n = tx.execute("DELETE FROM host_samples WHERE ts < ?1", params![samples])?;
             n += tx.execute("DELETE FROM gpu_samples WHERE ts < ?1", params![samples])?;
+            n += disks::prune(tx, samples)?;
             n += tx.execute(
                 "DELETE FROM alerts WHERE state = 'resolved' AND resolved_at < ?1",
                 params![alerts],

@@ -14,6 +14,7 @@ use crate::storage::alerts::{
     self as store, ActiveSilence, AlertDetails, Announcements, Channel, FiringAlert,
     NotificationKind,
 };
+use crate::storage::disks::NewScans;
 use crate::storage::nodes::NodeRuntime;
 use crate::storage::{Result, Storage, StorageError};
 
@@ -29,7 +30,8 @@ pub enum AlertTransition {
 pub struct Cycle<'a> {
     pub nodes: &'a [NodeRuntime],
     pub policies: &'a HashMap<i64, AlarmPolicy>,
-    pub outcomes: &'a HashMap<i64, PollOutcome>,
+    /// What each poll brought. Disks have a time of their own.
+    pub outcomes: &'a HashMap<i64, (PollOutcome, NewScans)>,
     /// Default poll interval, for nodes without their own.
     pub poll_interval_sec: u64,
     /// The channels that can deliver now. Another one is not told about an incident, and
@@ -142,43 +144,34 @@ impl HostRun<'_> {
             return Ok(());
         }
 
-        let outcome = self
+        let (outcome, new_scans) = self
             .cycle
             .outcomes
             .get(&id)
             .copied()
-            .unwrap_or(PollOutcome::NotPolled);
-        let poll_interval_sec = self.node.poll_interval_sec(self.cycle.poll_interval_sec);
-        let findings = rules::evaluate(&HostContext {
+            .unwrap_or((PollOutcome::NotPolled, NewScans::default()));
+        let ctx = HostContext {
             node: self.node,
             policy: self.policy,
             outcome,
-            poll_interval_sec,
+            new_scans,
+            poll_interval_sec: self.node.poll_interval_sec(self.cycle.poll_interval_sec),
             now: self.cycle.now,
-        });
-        let stale_limit = rules::stale_limit_sec(self.node, self.policy, poll_interval_sec) as i64;
+        };
+        let findings = rules::evaluate(&ctx);
 
         let prefix = format!("{id}:");
-        // Conditions not checked now keep their timers for as long as the host exists.
-        // A new sample that does not list a sensor error does check it: it is over.
-        let new_sample = outcome == PollOutcome::NewSample;
+        // Conditions not checked now keep their timers for as long as the host exists. A
+        // sensor error that would have been listed again, and was not, is over.
         let known: Vec<String> = self
             .timers
             .keys()
             .filter(|k| {
                 k.strip_prefix(&prefix)
-                    .is_some_and(|key| !(new_sample && key.starts_with(rules::SENSOR_ERROR_KEY)))
+                    .is_some_and(|key| !rules::error_was_checked(&ctx, key))
             })
             .cloned()
             .collect();
-        if new_sample {
-            let listed: HashSet<&str> = findings.iter().map(|f| f.key.as_str()).collect();
-            self.timers.retain(|k, _| {
-                k.strip_prefix(&prefix).is_none_or(|key| {
-                    !key.starts_with(rules::SENSOR_ERROR_KEY) || listed.contains(key)
-                })
-            });
-        }
         self.live_timers.extend(known);
 
         let mut incidents: HashMap<String, FiringAlert> = incidents
@@ -193,11 +186,12 @@ impl HostRun<'_> {
             }
             let fingerprint = format!("{prefix}{}", finding.key);
             let incident = incidents.remove(&fingerprint);
-            self.apply(finding, fingerprint, incident, stale_limit)?;
+            let longest_gap = rules::longest_gap_sec(&ctx, &finding.key) as i64;
+            self.apply(finding, fingerprint, incident, longest_gap)?;
         }
         for (fingerprint, alert) in incidents {
             let key = fingerprint.strip_prefix(&prefix).unwrap_or(&fingerprint);
-            self.without_finding(key, alert, outcome, stale_limit)?;
+            self.without_finding(key, alert, &ctx)?;
         }
         Ok(())
     }
@@ -208,7 +202,7 @@ impl HostRun<'_> {
         finding: Finding,
         fingerprint: String,
         incident: Option<FiringAlert>,
-        stale_limit: i64,
+        longest_gap: i64,
     ) -> Result<()> {
         let now = self.cycle.now;
         let current = incident.as_ref().map(|a| a.event.severity);
@@ -221,7 +215,7 @@ impl HostRun<'_> {
         });
         // Two hot readings with a long silence between them do not show that it was
         // hot throughout. A negative gap means the monitor's clock was set back.
-        if !(0..=stale_limit).contains(&(now - timer.last_checked).as_secs()) {
+        if !(0..=longest_gap).contains(&(now - timer.last_checked).as_secs()) {
             timer.warn_since = None;
             timer.crit_since = None;
         }
@@ -296,18 +290,21 @@ impl HostRun<'_> {
         &mut self,
         key: &str,
         alert: FiringAlert,
-        outcome: PollOutcome,
-        stale_limit: i64,
+        ctx: &HostContext<'_>,
     ) -> Result<()> {
         if !rules::is_enabled(alert.event.kind, self.policy) {
             return self.close(alert, AlertResolution::RuleDisabled);
         }
-        if outcome == PollOutcome::NewSample {
-            if key.starts_with(rules::SENSOR_ERROR_KEY) {
-                return self.close(alert, AlertResolution::Recovered);
-            }
+        if rules::error_was_checked(ctx, key) {
+            return self.close(alert, AlertResolution::Recovered);
+        }
+        if rules::is_forgotten_disk(self.node, key, alert.event.device_id.as_deref()) {
+            return self.close(alert, AlertResolution::DeviceRemoved);
+        }
+        if ctx.outcome == PollOutcome::NewSample {
             // The operator reset the baseline, so this device is gone on purpose.
-            if let Some(device) = &alert.device_id
+            if let Some(device) = &alert.event.device_id
+                && rules::disk_kind(key).is_none()
                 && !self.node.baseline_gpus.iter().any(|b| b.id == *device)
             {
                 return self.close(alert, AlertResolution::DeviceRemoved);
@@ -319,8 +316,8 @@ impl HostRun<'_> {
         }
 
         let age = (self.cycle.now - alert.event.last_seen_at).as_secs();
-        let no_data =
-            age > stale_limit || rules::is_offline(self.node, self.policy, self.cycle.now);
+        let no_data = age > rules::longest_gap_sec(ctx, key) as i64
+            || rules::is_offline(self.node, self.policy, self.cycle.now);
         let silenced = self.is_silenced(alert.event.kind);
         store::set_flags(self.tx, alert.event.id, no_data, silenced)?;
         let event = store::event_by_id(self.tx, alert.event.id)?;
@@ -394,13 +391,15 @@ fn levels_met(check: &Check, current: Option<AlertSeverity>) -> (bool, bool) {
             value,
             warn,
             crit,
-            margin,
+            warn_margin,
+            crit_margin,
             ..
         } => {
-            let slack = |reached: bool| if reached { *margin } else { 0.0 };
+            let slack = |reached: bool, margin: &f64| if reached { *margin } else { 0.0 };
+            let critical = current == Some(AlertSeverity::Critical);
             (
-                *value >= warn - slack(current.is_some()),
-                *value >= crit - slack(current == Some(AlertSeverity::Critical)),
+                *value >= warn - slack(current.is_some(), warn_margin),
+                *value >= crit - slack(critical, crit_margin),
             )
         }
         Check::Condition {

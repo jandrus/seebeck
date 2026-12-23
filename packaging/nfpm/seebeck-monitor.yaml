@@ -4,7 +4,7 @@ platform: linux
 version: "${VERSION}"
 section: admin
 priority: optional
-maintainer: "James <james@example.com>"
+maintainer: "jandrus <jlandrus@protonmail.com>"
 description: |
   Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
   Telegram and email alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
