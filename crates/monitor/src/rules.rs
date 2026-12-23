@@ -524,6 +524,10 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
 /// lists the error.
 pub const SENSOR_ERROR_KEY: &str = "sensor_error:";
 
+/// Names the button on the web page.
+const IF_ON_PURPOSE: &str =
+    "If it was removed on purpose, choose Accept hardware for this host under Settings → Hosts";
+
 /// Error code of a source that no longer answers. The node finds that out by itself at any
 /// time, so it does not wait for another look at the disks.
 const STALLED: &str = "collector_stalled";
@@ -595,8 +599,7 @@ fn check_inventory(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Fin
             30,
             missing.then(|| {
                 format!(
-                    "{} is missing from {host} ({}). If it was removed on purpose, reset the \
-                     host's hardware baseline",
+                    "{} is missing from {host} ({}). {IF_ON_PURPOSE}",
                     known.model, known.id
                 )
             }),
@@ -676,12 +679,9 @@ fn check_filesystems(ctx: &HostContext<'_>, scan: &FilesystemScan, out: &mut Vec
                     "disk.mounted",
                     AlertSeverity::Warning,
                     120,
-                    listed.is_none().then(|| {
-                        format!(
-                            "Disk {label} on {host} is not mounted. If it was removed on purpose, \
-                             reset the host's hardware baseline"
-                        )
-                    }),
+                    listed
+                        .is_none()
+                        .then(|| format!("Disk {label} on {host} is not mounted. {IF_ON_PURPOSE}")),
                 )
                 .on_device(&label, &known.id),
             );
@@ -748,12 +748,9 @@ fn check_drives(ctx: &HostContext<'_>, scan: &NvmeScan, out: &mut Vec<Finding>) 
                     "nvme.present",
                     AlertSeverity::Critical,
                     60,
-                    listed.is_none().then(|| {
-                        format!(
-                            "NVMe {label} is missing from {host}. If it was removed on purpose, \
-                             reset the host's hardware baseline"
-                        )
-                    }),
+                    listed
+                        .is_none()
+                        .then(|| format!("NVMe {label} is missing from {host}. {IF_ON_PURPOSE}")),
                 )
                 .on_device(&label, &known.id),
             );
