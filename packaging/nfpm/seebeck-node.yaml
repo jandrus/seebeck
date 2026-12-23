@@ -4,7 +4,7 @@ platform: linux
 version: "${VERSION}"
 section: admin
 priority: optional
-maintainer: "James <james@example.com>"
+maintainer: "jandrus <jlandrus@protonmail.com>"
 description: |
   Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
   Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
