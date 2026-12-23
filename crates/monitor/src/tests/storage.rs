@@ -414,3 +414,9 @@ async fn old_data_is_removed_by_age() {
     b.core.prune_old_data().unwrap();
     assert_eq!(count(&b), (0, 0));
 }
+
+#[test]
+fn the_built_in_sqlite_has_the_fix_for_cve_2026_119375() {
+    let version = rusqlite::version();
+    assert!(rusqlite::version_number() >= 3_054_000, "{version}");
+}
