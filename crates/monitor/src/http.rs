@@ -9,7 +9,7 @@ use rust_embed::RustEmbed;
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertList, AlertState, AuthStatus,
     BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
-    EmailSettingsUpdate, EmailSettingsView, FleetSummary, GpuList, HostDetail, HostList,
+    DiskList, EmailSettingsUpdate, EmailSettingsView, FleetSummary, GpuList, HostDetail, HostList,
     LoginRequest, MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeConfigEntry,
     NodeConfigUpsert, ProbeNodeRequest, ProbeNodeResponse, SilenceList, SilenceRecord,
     TelegramSettingsUpdate, TelegramSettingsView, UpdateUserRequest, UserList, UserView,
@@ -104,6 +104,7 @@ fn read_routes() -> Router<MonitorHttpState> {
         .route("/api/v1/hosts/{host}", get(get_host_detail))
         .route("/api/v1/hosts/{host}/history", get(get_host_history))
         .route("/api/v1/gpus", get(get_gpus))
+        .route("/api/v1/disks", get(get_disks))
         .route("/api/v1/alerts", get(get_alerts))
         .route("/api/v1/silences", get(get_silences))
         .route("/api/v1/settings", get(get_settings))
@@ -493,6 +494,19 @@ async fn get_gpus(
 }
 
 #[derive(Deserialize)]
+struct DiskQuery {
+    host: Option<String>,
+}
+
+async fn get_disks(
+    State(state): State<MonitorHttpState>,
+    _: Viewer,
+    Query(q): Query<DiskQuery>,
+) -> Result<Json<DiskList>, ApiError> {
+    Ok(Json(state.core.list_disks(q.host.as_deref())?))
+}
+
+#[derive(Deserialize)]
 struct AlertsQuery {
     state: Option<String>,
     host: Option<String>,
@@ -769,7 +783,8 @@ async fn get_llms_txt() -> impl IntoResponse {
 - [Fleet Summary](/api/v1/summary): Anomaly-first overview of all hosts, GPUs, and active alerts.\n\
 - [Host List](/api/v1/hosts): Per-host rollup metrics and status.\n\
 - [GPU Inventory](/api/v1/gpus): Fleet-wide NVIDIA & AMD GPU telemetry.\n\
-- [Alerts](/api/v1/alerts?state=firing): Firing and historical thermal, utilization, offline, and sensor-error alerts.\n\
+- [Disks](/api/v1/disks): Local file systems and NVMe drives of every host. Network drives are left out.\n\
+- [Alerts](/api/v1/alerts?state=firing): Firing and historical thermal, utilization, disk, offline, and sensor-error alerts.\n\
 - [Health](/api/v1/health): State of the monitor itself. Answers 503 when it is not monitoring.\n\
 - [OpenAPI 3.1 Spec](/openapi.json): Machine-readable API schema.\n\
 - [Full Agent Guide](/llms-full.txt): Extended markdown API and CLI usage guide.\n";

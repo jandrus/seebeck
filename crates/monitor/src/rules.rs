@@ -777,7 +777,8 @@ fn pct_margin(hysteresis: f64, level: f64) -> f64 {
     hysteresis.min(level / 2.0).min((100.0 - level) / 2.0)
 }
 
-fn size(bytes: u64) -> String {
+/// A number of bytes for people, such as "41.2 GiB".
+pub fn size(bytes: u64) -> String {
     let gib = bytes as f64 / GIB;
     if gib < 1.0 {
         format!("{:.1} MiB", gib * 1024.0)

@@ -3,9 +3,10 @@
 use jiff::{SignedDuration, Timestamp};
 use seebeck_protocol::{
     AlarmPolicy, AlertEvent, AlertSeverity, AnomalyItem, CompareHostEntry, CompareHostsResult,
-    CpuVendor, FleetCounts, FleetGpuEntry, FleetOverview, FleetStatus, FleetSummary, GpuMetrics,
-    GpuVendor, HostBrief, HostDetail, HostRollup, HostStatus, MetricHistoryResponse, MonitorHealth,
-    MonitorSettingsView, SCHEMA_VERSION, SensorMatch, SensorSearchResult, UserView,
+    CpuVendor, DiskList, FleetCounts, FleetGpuEntry, FleetOverview, FleetStatus, FleetSummary,
+    GpuMetrics, GpuVendor, HostBrief, HostDetail, HostDisks, HostRollup, HostStatus,
+    MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeSnapshot, SCHEMA_VERSION,
+    SensorMatch, SensorSearchResult, UserView,
 };
 use std::collections::HashMap;
 
@@ -187,6 +188,8 @@ impl MonitorCore {
                     mem_pct: h.mem_pct,
                     gpu_count: h.gpu_count,
                     max_gpu_temp_c: h.max_gpu_temp_c,
+                    max_disk_used_pct: h.max_disk_used_pct,
+                    max_nvme_temp_c: h.max_nvme_temp_c,
                     data_age_sec: h.data_age_sec,
                 })
                 .collect(),
@@ -223,6 +226,29 @@ impl MonitorCore {
             }
         }
         Ok(out)
+    }
+
+    /// The local disks of one host, or of all. Hosts that say nothing about disks are
+    /// listed too, so that they are not taken for hosts without any.
+    pub fn list_disks(&self, host: Option<&str>) -> Result<DiskList, StorageError> {
+        let mut fleet = self.load_fleet()?;
+        if let Some(name) = host {
+            let index = find_host(&fleet, name)?;
+            fleet.hosts = vec![fleet.hosts.swap_remove(index)];
+        }
+        let hosts = fleet.hosts.into_iter().map(|h| {
+            let snap = h.node.latest_snapshot;
+            let (filesystems, nvme) = snap.map(|s| (s.filesystems, s.nvme)).unwrap_or_default();
+            HostDisks {
+                host: h.node.config.name,
+                status: h.status,
+                filesystems,
+                nvme,
+            }
+        });
+        Ok(DiskList {
+            hosts: hosts.collect(),
+        })
     }
 
     pub fn inspect_host(&self, host: &str, scope: ReadScope) -> Result<HostDetail, StorageError> {
@@ -387,7 +413,8 @@ impl MonitorCore {
                     }
                 }
                 MetricScope::Disk(DiskKind::Filesystem) => {
-                    for f in snap.filesystems.iter().flat_map(|s| &s.items) {
+                    let disks = snap.filesystems.iter().flat_map(|s| &s.items);
+                    for f in disks.filter(|f| !f.removable) {
                         let value = match metric {
                             "disk_used_pct" => f.used_pct,
                             _ => f.inodes_used_pct,
@@ -645,6 +672,8 @@ fn rollup(h: &FleetHost, scope: ReadScope, now: Timestamp) -> HostRollup {
         max_gpu_temp_c: highest(|g| g.temp_c),
         max_gpu_util_pct: highest(|g| g.util_pct),
         max_vram_pct: highest(|g| g.vram_pct),
+        max_disk_used_pct: snap.and_then(NodeSnapshot::max_disk_used_pct),
+        max_nvme_temp_c: snap.and_then(NodeSnapshot::max_nvme_temp_c),
         sensor_error_count: snap.map_or(0, |s| s.sensor_errors.len()),
         scrape_latency_ms: node.last_latency_ms,
         last_seen_at: node.last_seen_at,

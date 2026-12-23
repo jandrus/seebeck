@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use seebeck_protocol::{
-    AlertList, AuthStatus, CheckStatus, CliEnvelope, CreateUserRequest, DoctorCheck, DoctorReport,
-    FleetStatus, FleetSummary, GpuList, HostDetail, HostList, MetricHistoryResponse,
+    AlertList, AuthStatus, CheckStatus, CliEnvelope, CreateUserRequest, DiskList, DoctorCheck,
+    DoctorReport, FleetStatus, FleetSummary, GpuList, HostDetail, HostList, MetricHistoryResponse,
     MonitorSettingsView, UpdateUserRequest, UserRole, UserView, parse_name, wire_definitions,
 };
 use serde::Serialize;
@@ -11,7 +11,7 @@ use crate::auth::Actor;
 use crate::client::{ClientError, MonitorClient, find_socket};
 use crate::config::{DEFAULT_MONITOR_CONFIG_PATH, MonitorConfig};
 use crate::core::MonitorCore;
-use crate::mcp::{self, host_text, label, number, summary_text};
+use crate::mcp::{self, disks_text, host_text, label, number, summary_text};
 use crate::privilege::become_state_owner;
 use crate::serve::{self, build_core, open_storage};
 use crate::setup::{self, prompt_new_password, read_secret};
@@ -99,7 +99,7 @@ enum Command {
     Status,
     /// List configured hosts and rollup telemetry
     Hosts,
-    /// Inspect detailed CPU, RAM, GPU, sensor errors, and alerts for one host
+    /// Inspect detailed CPU, RAM, GPU, disks, sensor errors, and alerts for one host
     Host { name: String },
     /// List all GPUs across the fleet
     Gpus {
@@ -108,6 +108,11 @@ enum Command {
         /// nvidia, amd or intel
         #[arg(long)]
         vendor: Option<String>,
+    },
+    /// List the local file systems and NVMe drives of every host
+    Disks {
+        #[arg(long)]
+        host: Option<String>,
     },
     /// List firing or historical alerts
     Alerts {
@@ -127,6 +132,9 @@ enum Command {
         /// Position of the GPU, for gpu_* metrics on a host with several
         #[arg(long)]
         gpu: Option<u32>,
+        /// Path, drive name or id, for disk_* and nvme_* metrics on a host with several
+        #[arg(long)]
+        disk: Option<String>,
         #[arg(long, default_value = "1h")]
         window: String,
         #[arg(long, default_value_t = 60)]
@@ -357,13 +365,14 @@ pub async fn run(cli: Cli) -> CliResult {
             show(json, list.hosts, |hosts| {
                 rows(hosts, |h| {
                     format!(
-                        "{:16} {:9} {:32} cpu={} ram={} gpus={}",
+                        "{:16} {:9} {:32} cpu={} ram={} gpus={} disk={}",
                         h.host,
                         label(h.status),
                         h.cpu_model.as_deref().unwrap_or("n/a"),
                         number(h.cpu_temp_c, "°C"),
                         number(h.mem_pct, "%"),
-                        h.gpu_count
+                        h.gpu_count,
+                        number(h.max_disk_used_pct, "%")
                     )
                 })
             });
@@ -393,6 +402,12 @@ pub async fn run(cli: Cli) -> CliResult {
             });
             Ok(0)
         }
+        Command::Disks { host } => {
+            let query = [("host", host)];
+            let list: DiskList = client(&load()?).get(&["disks"], &query).await?;
+            show(json, list.hosts, |hosts| disks_text(hosts));
+            Ok(0)
+        }
         Command::Alerts { state, host, limit } => {
             let query = [
                 ("state", Some(state)),
@@ -419,12 +434,14 @@ pub async fn run(cli: Cli) -> CliResult {
             host,
             metric,
             gpu,
+            disk,
             window,
             points,
         } => {
             let query = [
                 ("metric", Some(metric)),
                 ("gpu_index", gpu.map(|g| g.to_string())),
+                ("disk", disk),
                 ("window", Some(window)),
                 ("points", Some(points.to_string())),
             ];

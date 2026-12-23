@@ -60,8 +60,10 @@ const ENDPOINTS: &[Endpoint] = &[
     read("/api/v1/hosts/{host}", "Everything known about one host", &[], "HostDetail"),
     read("/api/v1/hosts/{host}/history", "History of one metric in time buckets", &[
         ("metric", "string", true), ("gpu_index", "integer", false), ("gpu_id", "string", false),
+        ("disk", "string", false),
         ("window", "string", false), ("points", "integer", false)], "MetricHistoryResponse"),
     read("/api/v1/gpus", "GPUs across the fleet", &[("host", "string", false), ("vendor", "string", false)], "GpuList"),
+    read("/api/v1/disks", "Local file systems and NVMe drives of every host", &[("host", "string", false)], "DiskList"),
     read("/api/v1/alerts", "Alerts, firing first", &[
         ("state", "string", false), ("host", "string", false), ("limit", "integer", false)], "AlertList"),
     read("/api/v1/silences", "Active silences", &[], "SilenceList"),

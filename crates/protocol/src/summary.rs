@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::schema::DateTime;
 
 use crate::{
-    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor, GpuMetrics,
-    MemoryMetrics, NodeSnapshot, SensorError, UnsupportedReading,
+    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor,
+    FilesystemScan, GpuMetrics, MemoryMetrics, NodeSnapshot, NvmeScan, SensorError,
+    UnsupportedReading,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -124,6 +125,11 @@ pub struct HostRollup {
     pub max_gpu_util_pct: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_vram_pct: Option<f64>,
+    /// Of the file systems that are not removable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_disk_used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nvme_temp_c: Option<f64>,
     pub sensor_error_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrape_latency_ms: Option<u64>,
@@ -173,6 +179,11 @@ pub struct HostBrief {
     pub gpu_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_gpu_temp_c: Option<f64>,
+    /// Of the file systems that are not removable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_disk_used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nvme_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_age_sec: Option<u64>,
 }
@@ -208,6 +219,23 @@ pub struct GpuList {
     pub gpus: Vec<FleetGpuEntry>,
 }
 
+/// The local disks of one host. A part that is absent is not known, for example because the
+/// node is older. It does not mean that there are none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostDisks {
+    pub host: String,
+    pub status: HostStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filesystems: Option<FilesystemScan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvme: Option<NvmeScan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DiskList {
+    pub hosts: Vec<HostDisks>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HostDetail {
     pub rollup: HostRollup,
@@ -239,6 +267,11 @@ pub struct HostInspection {
     pub memory: Option<MemoryMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<Vec<GpuMetrics>>,
+    /// Also absent when the node does not report file systems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filesystems: Option<FilesystemScan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvme: Option<NvmeScan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<AlertEvent>>,
     #[serde(skip_serializing_if = "Option::is_none")]

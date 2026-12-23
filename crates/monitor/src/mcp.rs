@@ -5,8 +5,8 @@ use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use seebeck_protocol::{
-    AlertList, AlertState, CompareHostsResult, FleetOverview, FleetSummary, HostDetail,
-    HostInspection, MetricHistoryResponse, SensorSearchResult, tool_schema,
+    AlertList, AlertState, CompareHostsResult, Filesystem, FleetOverview, FleetSummary, HostDetail,
+    HostDisks, HostInspection, MetricHistoryResponse, NvmeDrive, SensorSearchResult, tool_schema,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::client::MonitorClient;
 use crate::core::MonitorCore;
 use crate::fleet::{DeviceChoice, ReadScope};
+use crate::rules::size;
 use crate::storage::StorageError;
 use crate::storage::history::metric_names;
 
@@ -139,12 +140,19 @@ enum Section {
     Cpu,
     Memory,
     Gpu,
+    Disks,
     Alerts,
     Policy,
 }
 
 fn default_sections() -> Vec<Section> {
-    vec![Section::Cpu, Section::Memory, Section::Gpu, Section::Alerts]
+    vec![
+        Section::Cpu,
+        Section::Memory,
+        Section::Gpu,
+        Section::Disks,
+        Section::Alerts,
+    ]
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -275,32 +283,33 @@ fn tools() -> Vec<Value> {
         tool::<FleetSummaryArgs, FleetOverview>(
             "get_fleet_summary",
             "Get Fleet Summary",
-            "Returns an anomaly-first summary of all monitored Linux hosts, GPUs, and active \
+            "Returns an anomaly-first summary of all monitored Linux hosts, GPUs, disks, and active \
              alerts. Start here. If fleet_status is unknown, the monitor itself is not working \
              and the readings are out of date.",
         ),
         tool::<InspectHostArgs, HostInspection>(
             "inspect_host",
             "Inspect Host Telemetry",
-            "Returns CPU, memory, GPU, sensor error, and active alert telemetry for a single \
-             host. Check status and data_age_sec: readings of an offline or stale host are old.",
+            "Returns CPU, memory, GPU, disk, sensor error, and active alert telemetry for a single \
+             host. Disks are local file systems and NVMe drives; without `filesystems` or `nvme` \
+             the host does not report them. Check status and data_age_sec: readings of an offline or stale host are old.",
         ),
         tool::<ListAlertsArgs, AlertList>(
             "list_alerts",
             "List Fleet Alerts",
-            "Lists firing or resolved thermal, utilization, offline, sensor-error, and \
+            "Lists firing or resolved thermal, utilization, disk, offline, sensor-error, and \
              hardware-drop alerts. no_data means no fresh reading confirms or clears the alert.",
         ),
         tool::<HistoryArgs, MetricHistoryResponse>(
             "query_metric_history",
             "Query Metric History",
             "Returns min/avg/p95/max over all samples in the window and a series of time \
-             buckets for a host or GPU metric. Missing buckets are gaps in the data.",
+             buckets for a host, GPU or disk metric. Missing buckets are gaps in the data.",
         ),
         tool::<CompareHostsArgs, CompareHostsResult>(
             "compare_hosts",
             "Compare Hosts Leaderboard",
-            "Ranks hosts or GPUs across the fleet by a current reading, highest first. Hosts \
+            "Ranks hosts, GPUs or disks across the fleet by a current reading, highest first. Hosts \
              that are not reporting are left out and named.",
         ),
         tool::<SearchSensorsArgs, SensorSearchResult>(
@@ -325,7 +334,7 @@ fn resources() -> Value {
         resource(
             "fleet://summary",
             "Fleet Summary",
-            "Anomaly-first overview of all hosts, GPUs, and active alerts.",
+            "Anomaly-first overview of all hosts, GPUs, disks, and active alerts.",
         ),
         resource("fleet://alerts/active", "Active Alerts", "Currently firing fleet alerts."),
         resource(
@@ -574,13 +583,17 @@ fn tool_error(message: &str) -> Value {
 
 fn inspection(d: HostDetail, sections: &[Section]) -> HostInspection {
     let has = |s: Section| sections.contains(&s);
-    let (sensor_errors, unsupported, cpu, memory, gpus) = match d.snapshot {
+    let (sensor_errors, unsupported, cpu, memory, gpus, (filesystems, nvme)) = match d.snapshot {
         Some(s) => (
             s.sensor_errors,
             s.unsupported,
             has(Section::Cpu).then_some(s.cpu),
             has(Section::Memory).then_some(s.memory),
             has(Section::Gpu).then_some(s.gpus),
+            match has(Section::Disks) {
+                true => (s.filesystems, s.nvme),
+                false => (None, None),
+            },
         ),
         None => Default::default(),
     };
@@ -595,6 +608,8 @@ fn inspection(d: HostDetail, sections: &[Section]) -> HostInspection {
         cpu,
         memory,
         gpus,
+        filesystems,
+        nvme,
         alerts: has(Section::Alerts).then_some(d.active_alerts),
         policy: d.effective_policy.filter(|_| has(Section::Policy)),
     }
@@ -645,7 +660,7 @@ pub fn summary_text(s: &FleetSummary) -> String {
             false => format!(" ({})", age(h.data_age_sec)),
         };
         out.push(format!(
-            "  {:16} {:9} cpu={}/{} ram={} gpus={} max_gpu={}{note}",
+            "  {:16} {:9} cpu={}/{} ram={} gpus={} max_gpu={} disk={} max_nvme={}{note}",
             h.host,
             label(h.status),
             number(h.cpu_temp_c, "°C"),
@@ -653,6 +668,8 @@ pub fn summary_text(s: &FleetSummary) -> String {
             number(h.mem_pct, "%"),
             h.gpu_count,
             number(h.max_gpu_temp_c, "°C"),
+            number(h.max_disk_used_pct, "%"),
+            number(h.max_nvme_temp_c, "°C"),
         ));
     }
     out.join("\n")
@@ -738,6 +755,10 @@ pub fn host_text(d: &HostDetail) -> String {
                 number(g.power_watts, "W")
             )
         }));
+        let disks = s.filesystems.iter().flat_map(|s| &s.items);
+        out.extend(disks.map(|f| format!("  Disk {}: {}", f.path, filesystem_text(f))));
+        let drives = s.nvme.iter().flat_map(|s| &s.items);
+        out.extend(drives.map(|d| format!("  NVMe {}: {}", d.name, drive_text(d))));
         out.extend(
             s.sensor_errors
                 .iter()
@@ -754,6 +775,55 @@ pub fn host_text(d: &HostDetail) -> String {
             .iter()
             .map(|a| format!("  ! [{}] {}", label(a.severity), a.message)),
     );
+    out.join("\n")
+}
+
+fn filesystem_text(f: &Filesystem) -> String {
+    let mut text = match (f.used_pct, f.free_bytes, f.total_bytes) {
+        (Some(pct), Some(free), Some(total)) => format!(
+            "{pct:.1}% full, {} free of {}, inodes {}",
+            size(free),
+            size(total),
+            number(f.inodes_used_pct, "%")
+        ),
+        _ => "n/a".into(),
+    };
+    text.push_str(&format!(" ({}", f.fs_type));
+    for (yes, note) in [(f.read_only, "read-only"), (f.removable, "removable")] {
+        if yes {
+            text.push_str(&format!(", {note}"));
+        }
+    }
+    text + ")"
+}
+
+fn drive_text(d: &NvmeDrive) -> String {
+    let limit = d.crit_c.map(|c| format!(" (critical at {c:.0}°C)"));
+    format!(
+        "{} | temp={}{}",
+        d.model,
+        number(d.temp_c, "°C"),
+        limit.unwrap_or_default()
+    )
+}
+
+pub fn disks_text(hosts: &[HostDisks]) -> String {
+    let mut out = Vec::new();
+    for h in hosts {
+        out.push(format!("{} [{}]", h.host, label(h.status)));
+        if h.filesystems.is_none() && h.nvme.is_none() {
+            out.push("  not reported by this node".into());
+        }
+        let disks = h.filesystems.iter().flat_map(|s| &s.items);
+        out.extend(disks.map(|f| format!("  {:24} {}", f.path, filesystem_text(f))));
+        let drives = h.nvme.iter().flat_map(|s| &s.items);
+        out.extend(drives.map(|d| format!("  {:24} {}", d.name, drive_text(d))));
+        let incomplete = h.filesystems.as_ref().is_some_and(|s| !s.complete)
+            || h.nvme.as_ref().is_some_and(|s| !s.complete);
+        if incomplete {
+            out.push("  (this list may not be complete)".into());
+        }
+    }
     out.join("\n")
 }
 

@@ -195,6 +195,10 @@ export interface CreateUserRequest {
   username: string;
 }
 
+export interface DiskList {
+  hosts: HostDisks[];
+}
+
 export interface DoctorCheck {
   detail: string;
   name: string;
@@ -395,7 +399,10 @@ export interface HostBrief {
   data_age_sec?: number | null;
   gpu_count: number;
   host: string;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c?: number | null;
+  max_nvme_temp_c?: number | null;
   mem_pct?: number | null;
   status: HostStatus;
 }
@@ -408,16 +415,28 @@ export interface HostDetail {
   snapshot?: NodeSnapshot | null;
 }
 
+/** The local disks of one host. A part that is absent is not known, for example because the
+ * node is older. It does not mean that there are none. */
+export interface HostDisks {
+  filesystems?: FilesystemScan | null;
+  host: string;
+  nvme?: NvmeScan | null;
+  status: HostStatus;
+}
+
 /** Result of the MCP tool `inspect_host`. Sections that were not asked for are absent. */
 export interface HostInspection {
   alerts?: AlertEvent[] | null;
   cpu?: CpuMetrics | null;
   data_age_sec?: number | null;
+  /** Also absent when the node does not report file systems. */
+  filesystems?: FilesystemScan | null;
   gpus?: GpuMetrics[] | null;
   host: string;
   last_error?: string | null;
   last_seen_at?: string | null;
   memory?: MemoryMetrics | null;
+  nvme?: NvmeScan | null;
   policy?: AlarmPolicy | null;
   sensor_errors: SensorError[];
   status: HostStatus;
@@ -442,8 +461,11 @@ export interface HostRollup {
   id: number;
   last_error?: string | null;
   last_seen_at?: string | null;
+  /** Of the file systems that are not removable. */
+  max_disk_used_pct?: number | null;
   max_gpu_temp_c?: number | null;
   max_gpu_util_pct?: number | null;
+  max_nvme_temp_c?: number | null;
   max_vram_pct?: number | null;
   mem_pct?: number | null;
   mem_total_bytes?: number | null;

@@ -47,6 +47,7 @@ pub fn wire_definitions(definitions_path: &str) -> Map<String, Value> {
         AlertList,
         AuthStatus,
         CompareHostsResult,
+        DiskList,
         FleetOverview,
         FleetSummary,
         GpuList,
