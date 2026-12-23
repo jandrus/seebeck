@@ -4,7 +4,7 @@ pub mod nvidia_nvml;
 pub mod pci_ids;
 pub mod procfs;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use seebeck_protocol::{
     CheckStatus, CpuMetrics, DoctorCheck, DoctorReport, GpuMetrics, GpuVendor, MemoryMetrics,
     NodeSnapshot, SCHEMA_VERSION, SensorError, UnsupportedReading,
@@ -97,7 +97,7 @@ impl TelemetryCollector {
     /// Reads every source once, in turn.
     pub fn collect(&self) -> NodeSnapshot {
         let gpus = self.gpus.iter().map(|g| g.read_gpus()).collect();
-        assemble(self.read_host(), gpus, Utc::now(), None)
+        assemble(self.read_host(), gpus, Timestamp::now(), None)
     }
 
     pub fn doctor(&self) -> DoctorReport {
@@ -219,7 +219,7 @@ impl TelemetryCollector {
 pub fn assemble(
     host: HostSample,
     gpu_samples: Vec<GpuSample>,
-    collected_at: DateTime<Utc>,
+    collected_at: Timestamp,
     sample_interval_sec: Option<u64>,
 ) -> NodeSnapshot {
     let mut gpus = Vec::new();

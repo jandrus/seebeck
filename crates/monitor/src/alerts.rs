@@ -3,7 +3,7 @@
 //! An incident opens after its condition has held for `for_sec`, and closes only when
 //! a fresh reading shows it is over. Missing data does neither.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::Transaction;
 use seebeck_protocol::{AlarmPolicy, AlertEvent, AlertResolution, AlertSeverity};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +35,7 @@ pub struct Cycle<'a> {
     /// The channels that can deliver now. Another one is not told about an incident, and
     /// hears of it once it can.
     pub audience: &'a [Listener],
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,9 +57,9 @@ pub struct CycleResult {
 /// How long a condition has held, from fresh readings only.
 #[derive(Debug, Clone, Copy)]
 struct Timer {
-    warn_since: Option<DateTime<Utc>>,
-    crit_since: Option<DateTime<Utc>>,
-    last_checked: DateTime<Utc>,
+    warn_since: Option<Timestamp>,
+    crit_since: Option<Timestamp>,
+    last_checked: Timestamp,
 }
 
 #[derive(Default)]
@@ -221,17 +221,17 @@ impl HostRun<'_> {
         });
         // Two hot readings with a long silence between them do not show that it was
         // hot throughout. A negative gap means the monitor's clock was set back.
-        if !(0..=stale_limit).contains(&(now - timer.last_checked).num_seconds()) {
+        if !(0..=stale_limit).contains(&(now - timer.last_checked).as_secs()) {
             timer.warn_since = None;
             timer.crit_since = None;
         }
         timer.last_checked = now;
-        let held = |met: bool, since: &mut Option<DateTime<Utc>>| {
+        let held = |met: bool, since: &mut Option<Timestamp>| {
             if !met {
                 *since = None;
                 return false;
             }
-            (now - *since.get_or_insert(now)).num_seconds() >= finding.for_sec as i64
+            (now - *since.get_or_insert(now)).as_secs() >= finding.for_sec as i64
         };
         let warn_held = held(warn_met, &mut timer.warn_since);
         let crit_held = held(crit_met, &mut timer.crit_since);
@@ -318,7 +318,7 @@ impl HostRun<'_> {
             }
         }
 
-        let age = (self.cycle.now - alert.event.last_seen_at).num_seconds();
+        let age = (self.cycle.now - alert.event.last_seen_at).as_secs();
         let no_data =
             age > stale_limit || rules::is_offline(self.node, self.policy, self.cycle.now);
         let silenced = self.is_silenced(alert.event.kind);
@@ -355,7 +355,7 @@ impl HostRun<'_> {
                 Some(known) if event.severity > known.severity => NotificationKind::Escalated,
                 Some(known) => {
                     let every = i64::from(self.policy.renotify_interval_min);
-                    let due = (self.cycle.now - known.at).num_minutes() >= every;
+                    let due = (self.cycle.now - known.at).as_mins() >= every;
                     // Reminders must not pile up while delivery is failing.
                     if every == 0 || !due || store::has_undelivered(self.tx, channel, event.id)? {
                         continue;

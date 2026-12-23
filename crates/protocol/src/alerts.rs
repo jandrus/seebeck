@@ -1,6 +1,8 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::schema::DateTime;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -82,11 +84,14 @@ pub struct AlertEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
     pub message: String,
-    pub started_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub started_at: Timestamp,
     /// When a fresh reading last confirmed this condition.
-    pub last_seen_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub last_seen_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub resolved_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<AlertResolution>,
     /// Still firing, but no fresh reading confirms or clears it.
@@ -108,8 +113,10 @@ pub struct SilenceRecord {
     pub kind: Option<AlertConditionKind>,
     pub reason: String,
     pub created_by: String,
-    pub starts_at: DateTime<Utc>,
-    pub ends_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub starts_at: Timestamp,
+    #[schemars(with = "DateTime")]
+    pub ends_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -1,9 +1,11 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use seebeck_protocol::{UserPermissions, UserRole, UserView};
 use serde::{Deserialize, Serialize};
 
-use super::{Result, Storage, StorageError, get_kv, is_unique_violation, parse_dt, set_kv};
+use super::{
+    Result, Storage, StorageError, days, db_time, get_kv, is_unique_violation, parse_dt, set_kv,
+};
 use crate::auth::{
     Actor, SESSION_TTL_DAYS, generate_session_token, generate_setup_code, hash_secret,
     hash_setup_code,
@@ -34,7 +36,7 @@ pub struct UserChange {
 #[derive(Serialize, Deserialize)]
 struct StoredSetupCode {
     hash: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl Storage {
@@ -54,7 +56,7 @@ impl Storage {
         &self,
         actor: Actor<'_>,
         user: &NewUser,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<UserView> {
         self.transaction(|tx| {
             actor.may_assign(user.role, &user.permissions)?;
@@ -67,7 +69,7 @@ impl Storage {
         actor: Actor<'_>,
         id: i64,
         change: &UserChange,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<UserView> {
         self.transaction(|tx| {
             let existing = user_by_id(tx, id)?;
@@ -100,7 +102,7 @@ impl Storage {
                     permissions.manage_telegram,
                     permissions.manage_nodes,
                     permissions.manage_users,
-                    now.to_rfc3339(),
+                    db_time(now),
                     change.password_hash,
                     id,
                 ],
@@ -133,7 +135,7 @@ impl Storage {
 
     /// Creates a code that lets a browser create the first administrator, replacing any
     /// earlier one. Only its hash is stored.
-    pub fn issue_setup_code(&self, now: DateTime<Utc>, valid_for: Duration) -> Result<String> {
+    pub fn issue_setup_code(&self, now: Timestamp, valid_for: SignedDuration) -> Result<String> {
         let code = generate_setup_code();
         self.transaction(|tx| {
             if count_users(tx)? > 0 {
@@ -156,7 +158,7 @@ impl Storage {
         username: &str,
         password_hash: &str,
         setup_code: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<UserView> {
         self.transaction(|tx| {
             if count_users(tx)? > 0 {
@@ -209,7 +211,7 @@ impl Storage {
         &self,
         user_id: i64,
         password_hash: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Option<(UserView, String)>> {
         let (raw_token, token_hash) = generate_session_token();
         self.transaction(|tx| {
@@ -218,8 +220,8 @@ impl Storage {
                  SELECT ?1, id, ?2, ?3 FROM users WHERE id = ?4 AND password_hash = ?5",
                 params![
                     token_hash,
-                    now.to_rfc3339(),
-                    (now + Duration::days(SESSION_TTL_DAYS)).to_rfc3339(),
+                    db_time(now),
+                    db_time(now + days(SESSION_TTL_DAYS)),
                     user_id,
                     password_hash
                 ],
@@ -231,11 +233,7 @@ impl Storage {
         })
     }
 
-    pub fn get_session_user(
-        &self,
-        raw_token: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<UserView>> {
+    pub fn get_session_user(&self, raw_token: &str, now: Timestamp) -> Result<Option<UserView>> {
         Ok(self
             .conn()
             .query_row(
@@ -243,7 +241,7 @@ impl Storage {
                     "SELECT {USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id
                      WHERE s.token_hash = ?1 AND s.expires_at > ?2"
                 ),
-                params![hash_secret(raw_token), now.to_rfc3339()],
+                params![hash_secret(raw_token), db_time(now)],
                 map_user,
             )
             .optional()?)
@@ -279,7 +277,7 @@ fn keep_one_admin(conn: &Connection, action: &str) -> Result<()> {
     Ok(())
 }
 
-fn insert_user(conn: &Connection, user: &NewUser, now: DateTime<Utc>) -> Result<UserView> {
+fn insert_user(conn: &Connection, user: &NewUser, now: Timestamp) -> Result<UserView> {
     let username = user.username.trim();
     if username.is_empty() || username.len() > 64 {
         return Err(StorageError::Validation(
@@ -305,7 +303,7 @@ fn insert_user(conn: &Connection, user: &NewUser, now: DateTime<Utc>) -> Result<
             p.manage_telegram,
             p.manage_nodes,
             p.manage_users,
-            now.to_rfc3339(),
+            db_time(now),
         ],
     )
     .map_err(|e| {

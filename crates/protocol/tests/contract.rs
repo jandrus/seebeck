@@ -95,3 +95,27 @@ fn unknown_names_are_errors_that_list_the_choices() {
     let err = parse_name::<UserRole>("amdin").unwrap_err();
     assert!(err.contains("amdin") && err.contains("viewer"), "{err}");
 }
+
+#[test]
+fn every_time_is_described_as_a_date_time() {
+    fn walk(name: &str, v: &serde_json::Value, times: &mut usize) {
+        if let Some(properties) = v.get("properties").and_then(|p| p.as_object()) {
+            for (key, schema) in properties {
+                if key.ends_with("_at") || key == "since" || key == "ts" {
+                    assert_eq!(schema["format"], "date-time", "{name}.{key}: {schema}");
+                    let kind = schema["type"].to_string();
+                    assert!(kind.contains("string"), "{name}.{key}: {schema}");
+                    *times += 1;
+                }
+            }
+        }
+        match v {
+            serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| walk(k, x, times)),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(name, x, times)),
+            _ => {}
+        }
+    }
+    let mut times = 0;
+    walk("", &wire_definitions("/$defs").into(), &mut times);
+    assert!(times >= 20, "{times}");
+}

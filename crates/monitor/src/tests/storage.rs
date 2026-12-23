@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::fleet::{GpuChoice, ReadScope};
-use crate::storage::StorageError;
+use crate::storage::{StorageError, db_time, parse_dt};
 
 const V1: &str = include_str!("fixtures/v1.sql");
 
@@ -419,4 +419,88 @@ async fn old_data_is_removed_by_age() {
 fn the_built_in_sqlite_has_the_fix_for_cve_2026_119375() {
     let version = rusqlite::version();
     assert!(rusqlite::version_number() >= 3_054_000, "{version}");
+}
+
+#[test]
+fn stored_times_keep_the_form_that_sql_compares() {
+    // As written by every version so far, in the order in which they happened.
+    let texts = [
+        "2026-12-23T04:59:59.999999999+00:00",
+        "2026-12-23T05:00:00+00:00",
+        "2026-12-23T05:00:00.000000001+00:00",
+        "2026-12-23T05:00:00.120+00:00",
+        "2026-12-23T05:00:00.123456+00:00",
+        "2026-12-23T05:00:00.500+00:00",
+        "2026-12-23T05:00:01+00:00",
+    ];
+    assert_eq!(texts.map(|t| db_time(parse_dt(t))), texts);
+    assert!(texts.is_sorted());
+    assert_eq!(db_time(parse_dt("not a time")), "1970-01-01T00:00:00+00:00");
+}
+
+#[tokio::test]
+async fn every_time_in_the_database_has_that_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monitor.db");
+    let b = Bench::on(Storage::open(&path).unwrap());
+    b.enable_telegram(true);
+    b.policy(|p| p.cpu_temp.for_sec = 0);
+    let user = b
+        .core
+        .storage
+        .create_first_admin("root", "hash", None, b.core.now());
+    let user = user.unwrap().id;
+    b.core
+        .storage
+        .create_session(user, "hash", b.core.now())
+        .unwrap();
+    let silence = CreateSilenceRequest {
+        host: None,
+        kind: Some(AlertConditionKind::HostOffline),
+        reason: "moving".into(),
+        duration_minutes: 60,
+    };
+    b.core.create_silence(&silence, "root").unwrap();
+    b.add("rig-01");
+    b.add("rig-02");
+    let limits = serde_json::from_str(r#"{"memory_usage_pct": {"warn": 70.0}}"#).unwrap();
+    b.core
+        .update_host_alarm_override("rig-01", &limits)
+        .unwrap();
+    b.report("rig-01", |_| {});
+    b.fail("rig-02");
+    b.run("rig-01", 10, |s| s.cpu.temp_c = Some(99.0)).await;
+    b.deliver().await;
+    b.run("rig-01", 10, |s| {
+        s.collected_at = parse_dt("2026-12-22T10:00:20.120Z");
+    })
+    .await;
+
+    let db = Connection::open(&path).unwrap();
+    let texts = |sql: &str| -> Vec<String> {
+        let mut query = db.prepare(sql).unwrap();
+        let rows = query.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let columns = texts(
+        r"SELECT m.name || '.' || c.name FROM sqlite_master m, pragma_table_info(m.name) c
+         WHERE m.type = 'table' AND c.name LIKE '%\_at' ESCAPE '\' ORDER BY 1",
+    );
+    let mut empty = Vec::new();
+    for column in &columns {
+        let (table, name) = column.split_once('.').unwrap();
+        let sql = format!("SELECT {name} FROM {table} WHERE {name} IS NOT NULL");
+        let stored = texts(&sql);
+        if stored.is_empty() {
+            empty.push(column.as_str());
+        }
+        for text in stored {
+            assert_eq!(db_time(parse_dt(&text)), text, "{column}");
+        }
+    }
+    assert_eq!(empty, ["notifications.dropped_at"], "not covered here");
+    assert_eq!(
+        texts("SELECT last_collected_at FROM nodes WHERE name = 'rig-01'"),
+        ["2026-12-22T10:00:20.120+00:00"]
+    );
 }

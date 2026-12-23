@@ -1,6 +1,8 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::schema::DateTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -152,7 +154,8 @@ pub struct NodeSnapshot {
     pub kernel: String,
     pub uptime_sec: u64,
     /// Node clock when the newest reading was taken. It stops advancing if sampling stops.
-    pub collected_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub collected_at: Timestamp,
     /// How often this node samples its sensors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_interval_sec: Option<u64>,
@@ -171,7 +174,8 @@ pub struct NodeSnapshot {
 pub struct NodeSummary {
     pub schema_version: u32,
     pub hostname: String,
-    pub collected_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub collected_at: Timestamp,
     pub cpu_model: String,
     pub cpu_vendor: CpuVendor,
     pub cpu_usage_pct: Option<f64>,
@@ -220,7 +224,8 @@ pub struct NodeHealth {
     pub ready: bool,
     pub hostname: String,
     pub uptime_sec: u64,
-    pub last_collected_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_collected_at: Option<Timestamp>,
     pub snapshot_age_sec: Option<u64>,
     pub sensor_error_count: usize,
 }

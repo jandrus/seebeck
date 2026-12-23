@@ -8,7 +8,9 @@ pub mod nodes;
 mod schema;
 pub mod users;
 
-use chrono::{DateTime, Utc};
+use jiff::fmt::temporal::DateTimePrinter;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, StoredPolicy, TelegramSettingsUpdate, TelegramSettingsView,
@@ -238,11 +240,11 @@ impl Storage {
     // ---------- Retention ----------
 
     /// Deletes data past its retention, and expired sessions.
-    pub fn prune(&self, now: DateTime<Utc>, keep: Retention) -> Result<usize> {
-        let before = |days: u32| now - chrono::Duration::days(i64::from(days.max(1)));
-        let samples = before(keep.sample_days).timestamp();
-        let alerts = before(keep.alert_days).to_rfc3339();
-        let week = before(7).to_rfc3339();
+    pub fn prune(&self, now: Timestamp, keep: Retention) -> Result<usize> {
+        let before = |n: u32| now - days(n.max(1).into());
+        let samples = before(keep.sample_days).as_second();
+        let alerts = db_time(before(keep.alert_days));
+        let week = db_time(before(7));
         self.transaction(|tx| {
             let mut n = tx.execute("DELETE FROM host_samples WHERE ts < ?1", params![samples])?;
             n += tx.execute("DELETE FROM gpu_samples WHERE ts < ?1", params![samples])?;
@@ -257,7 +259,7 @@ impl Storage {
             )?;
             n += tx.execute(
                 "DELETE FROM sessions WHERE expires_at < ?1",
-                params![now.to_rfc3339()],
+                params![db_time(now)],
             )?;
             Ok(n)
         })
@@ -370,14 +372,31 @@ fn telegram_view(cfg: TelegramRuntimeConfig) -> TelegramSettingsView {
     }
 }
 
-/// A time that cannot be read counts as very old, so it can never look fresh.
-fn parse_dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or(DateTime::UNIX_EPOCH)
+/// Days of exactly 24 hours.
+fn days(n: i64) -> SignedDuration {
+    SignedDuration::from_hours(24 * n)
 }
 
-fn opt_dt(value: Option<String>) -> Option<DateTime<Utc>> {
+/// A time as the database holds it. SQL compares and sorts these texts, so every one has
+/// the same form: UTC as `+00:00`, and 0, 3, 6 or 9 digits after the second.
+pub(crate) fn db_time(t: Timestamp) -> String {
+    let digits = match t.subsec_nanosecond() {
+        0 => 0,
+        n if n % 1_000_000 == 0 => 3,
+        n if n % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    DateTimePrinter::new()
+        .precision(Some(digits))
+        .timestamp_with_offset_to_string(&t, Offset::UTC)
+}
+
+/// A time that cannot be read counts as very old, so it can never look fresh.
+pub(crate) fn parse_dt(s: &str) -> Timestamp {
+    s.parse().unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+fn opt_dt(value: Option<String>) -> Option<Timestamp> {
     value.map(|s| parse_dt(&s))
 }
 

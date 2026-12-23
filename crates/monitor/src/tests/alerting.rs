@@ -272,7 +272,7 @@ async fn turning_a_rule_off_closes_its_alerts_quietly() {
 #[tokio::test]
 async fn a_node_with_a_wrong_clock_is_not_stale() {
     let b = bench().await;
-    let slow = |s: &mut NodeSnapshot| s.collected_at -= Duration::hours(1);
+    let slow = |s: &mut NodeSnapshot| s.collected_at -= SignedDuration::from_hours(1);
     assert_eq!(
         b.run("rig-01", 70, slow).await,
         [Change::Fired(Kind::ClockSkew, Warning)]

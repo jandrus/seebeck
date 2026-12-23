@@ -12,7 +12,7 @@ mod setup;
 mod storage;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use seebeck_protocol::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,7 @@ pub const TOKEN: &str = "999999:SUPER_SECRET_TOKEN_9876";
 pub const PASSWORD: &str = "SUPER_SECRET mail pass";
 
 pub struct FakeClock {
-    wall: Mutex<DateTime<Utc>>,
+    wall: Mutex<Timestamp>,
     started: Instant,
     elapsed: Mutex<StdDuration>,
 }
@@ -53,12 +53,12 @@ impl FakeClock {
 
     /// Changes only the wall clock, like a time server correcting it.
     pub fn set_back(&self, secs: i64) {
-        *self.wall.lock().unwrap() -= Duration::seconds(secs);
+        *self.wall.lock().unwrap() -= SignedDuration::from_secs(secs);
     }
 }
 
 impl Clock for FakeClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.wall.lock().unwrap()
     }
 
@@ -352,7 +352,7 @@ pub fn sensor_error(code: &str) -> SensorError {
 }
 
 /// A healthy host with two GPUs.
-pub fn snapshot(host: &str, at: DateTime<Utc>) -> NodeSnapshot {
+pub fn snapshot(host: &str, at: Timestamp) -> NodeSnapshot {
     NodeSnapshot {
         schema_version: SCHEMA_VERSION,
         node_version: "0.2.0".into(),

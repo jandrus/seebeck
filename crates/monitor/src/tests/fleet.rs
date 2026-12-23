@@ -310,8 +310,8 @@ async fn rankings_leave_out_hosts_that_are_not_reporting() {
 
 #[test]
 fn windows_are_parsed_strictly() {
-    assert_eq!(parse_window("90m").unwrap().num_minutes(), 90);
-    assert_eq!(parse_window(" 7D ").unwrap().num_days(), 7);
+    assert_eq!(parse_window("90m").unwrap().as_mins(), 90);
+    assert_eq!(parse_window(" 7D ").unwrap().as_hours(), 7 * 24);
     for bad in [
         "",
         "h",

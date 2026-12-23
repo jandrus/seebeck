@@ -1,7 +1,7 @@
 //! Alarm rules: turns one host's state into findings. Nothing here has memory or
 //! touches storage. Timing, incidents and notifications are in `alerts.rs`.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use seebeck_protocol::{
     AlarmPolicy, AlertConditionKind as Kind, AlertSeverity, GpuMetrics, GpuPowerState,
     NodeSnapshot, SensorError, ThresholdPair,
@@ -64,12 +64,12 @@ pub struct HostContext<'a> {
     pub outcome: PollOutcome,
     /// How often this host is polled.
     pub poll_interval_sec: u64,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 /// Whether polls have failed often or long enough to call the host offline.
-pub fn is_offline(node: &NodeRuntime, policy: &AlarmPolicy, now: DateTime<Utc>) -> bool {
-    let failing_sec = node.first_failure_at.map_or(0, |t| (now - t).num_seconds());
+pub fn is_offline(node: &NodeRuntime, policy: &AlarmPolicy, now: Timestamp) -> bool {
+    let failing_sec = node.first_failure_at.map_or(0, |t| (now - t).as_secs());
     // A single failed poll does not show how long the host has been away.
     let failing_for_long =
         node.consecutive_failures > 1 && failing_sec >= policy.offline_after_sec as i64;
@@ -225,7 +225,7 @@ fn check_link(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
     let age = ctx
         .node
         .advanced_at
-        .map_or(0, |t| (ctx.now - t).num_seconds().max(0) as u64);
+        .map_or(0, |t| (ctx.now - t).as_secs().max(0) as u64);
     out.push(
         condition(
             "stale_telemetry",

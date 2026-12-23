@@ -1,6 +1,8 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::schema::DateTime;
 
 use crate::{AlarmPolicy, HostAlarmOverride, NodeSnapshot};
 
@@ -126,8 +128,10 @@ pub struct NodeConfigEntry {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll_interval_sec: Option<u64>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub created_at: Timestamp,
+    #[schemars(with = "DateTime")]
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

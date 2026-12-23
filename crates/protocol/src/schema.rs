@@ -1,8 +1,27 @@
-use schemars::JsonSchema;
 use schemars::generate::{SchemaGenerator, SchemaSettings};
+use schemars::{JsonSchema, Schema, json_schema};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 use crate::*;
+
+/// Describes a `jiff::Timestamp`, which `schemars` does not know by itself. It can go once
+/// `schemars` supports `jiff` 1.
+pub(crate) struct DateTime;
+
+impl JsonSchema for DateTime {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "DateTime".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "string", "format": "date-time" })
+    }
+}
 
 macro_rules! register {
     ($generator:expr, $($ty:ty),* $(,)?) => {

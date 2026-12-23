@@ -181,7 +181,10 @@ fn offer_setup_code(core: &MonitorCore) -> Result<(), String> {
     }
     let code = core
         .storage
-        .issue_setup_code(core.now(), chrono::Duration::hours(SETUP_CODE_HOURS))
+        .issue_setup_code(
+            core.now(),
+            jiff::SignedDuration::from_hours(SETUP_CODE_HOURS),
+        )
         .map_err(|e| e.to_string())?;
     warn!(
         "no administrator yet. Open the web UI and enter the setup code {code} (valid for \

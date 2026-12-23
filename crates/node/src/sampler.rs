@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use seebeck_protocol::{MemoryMetrics, NodeHealth, NodeSnapshot, SensorError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ struct Slot<T>(Mutex<Option<Sample<T>>>);
 struct Sample<T> {
     value: T,
     taken: Instant,
-    taken_at: DateTime<Utc>,
+    taken_at: Timestamp,
 }
 
 impl<T: Clone> Slot<T> {
@@ -37,7 +37,7 @@ impl<T: Clone> Slot<T> {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Sample {
             value,
             taken: Instant::now(),
-            taken_at: Utc::now(),
+            taken_at: Timestamp::now(),
         });
     }
 

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use seebeck_protocol::{
     AlarmPolicy, AlarmPolicyOverride, GpuMetrics, HostAlarmOverride, NodeConfigEntry,
@@ -6,7 +6,9 @@ use seebeck_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Result, Storage, StorageError, is_unique_violation, load_policy, opt_dt, parse_dt};
+use super::{
+    Result, Storage, StorageError, db_time, is_unique_violation, load_policy, opt_dt, parse_dt,
+};
 
 /// A GPU this host has had. It counts as missing until the baseline is reset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,7 +26,7 @@ impl NodeRuntime {
     }
 
     /// When this host last sent a new reading, on this monitor's clock.
-    pub fn last_reading_at(&self) -> Option<DateTime<Utc>> {
+    pub fn last_reading_at(&self) -> Option<Timestamp> {
         self.advanced_at.or(self.last_seen_at)
     }
 
@@ -86,14 +88,14 @@ pub struct NodeRuntime {
     pub baseline_gpus: Vec<BaselineGpu>,
     pub baseline_has_cpu_temp: bool,
     /// When a poll last succeeded.
-    pub last_seen_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<Timestamp>,
     pub last_latency_ms: Option<u64>,
     pub consecutive_failures: u32,
-    pub first_failure_at: Option<DateTime<Utc>>,
+    pub first_failure_at: Option<Timestamp>,
     pub last_error: Option<String>,
     pub latest_snapshot: Option<NodeSnapshot>,
     /// When the node's own timestamp last changed, on this monitor's clock.
-    pub advanced_at: Option<DateTime<Utc>>,
+    pub advanced_at: Option<Timestamp>,
     /// Node clock minus monitor clock at the last new sample.
     pub clock_skew_sec: Option<i64>,
 }
@@ -102,11 +104,7 @@ const CONFIG_COLUMNS: &str =
     "id, name, url, enabled, tags_json, poll_interval_sec, created_at, updated_at";
 
 impl Storage {
-    pub fn create_node(
-        &self,
-        req: &NodeConfigUpsert,
-        now: DateTime<Utc>,
-    ) -> Result<NodeConfigEntry> {
+    pub fn create_node(&self, req: &NodeConfigUpsert, now: Timestamp) -> Result<NodeConfigEntry> {
         let node = ValidNode::try_from(req)?;
         let conn = self.conn();
         conn.execute(
@@ -118,7 +116,7 @@ impl Storage {
                 req.enabled,
                 serde_json::to_string(&req.tags)?,
                 req.poll_interval_sec,
-                now.to_rfc3339(),
+                db_time(now),
             ],
         )
         .map_err(|e| node.name_conflict(e))?;
@@ -129,7 +127,7 @@ impl Storage {
         &self,
         id: i64,
         req: &NodeConfigUpsert,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<NodeConfigEntry> {
         let node = ValidNode::try_from(req)?;
         self.transaction(|tx| {
@@ -151,7 +149,7 @@ impl Storage {
                     req.enabled,
                     serde_json::to_string(&req.tags)?,
                     req.poll_interval_sec,
-                    now.to_rfc3339(),
+                    db_time(now),
                     id
                 ],
             )
@@ -199,10 +197,10 @@ impl Storage {
         node_id: i64,
         snap: &NodeSnapshot,
         latency_ms: u64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool> {
         self.transaction(|tx| {
-            let collected_at = snap.collected_at.to_rfc3339();
+            let collected_at = db_time(snap.collected_at);
             let node: Option<(Option<String>, String)> = tx
                 .query_row(
                     "SELECT last_collected_at, baseline_gpus_json FROM nodes WHERE id = ?1",
@@ -219,7 +217,7 @@ impl Storage {
                                   consecutive_failures = 0, first_failure_at = NULL,
                                   last_error = NULL
                  WHERE id = ?3",
-                params![now.to_rfc3339(), latency_ms as i64, node_id],
+                params![db_time(now), latency_ms as i64, node_id],
             )?;
             if previous.as_deref() == Some(collected_at.as_str()) {
                 return Ok(false);
@@ -242,8 +240,8 @@ impl Storage {
                     snap.cpu.temp_c.is_some(),
                     serde_json::to_string(snap)?,
                     collected_at,
-                    now.to_rfc3339(),
-                    (snap.collected_at - now).num_seconds(),
+                    db_time(now),
+                    (snap.collected_at - now).as_secs(),
                     node_id
                 ],
             )?;
@@ -252,19 +250,14 @@ impl Storage {
         })
     }
 
-    pub fn record_poll_failure(
-        &self,
-        node_id: i64,
-        err_msg: &str,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
+    pub fn record_poll_failure(&self, node_id: i64, err_msg: &str, now: Timestamp) -> Result<()> {
         self.conn().execute(
             "UPDATE nodes SET
                 consecutive_failures = consecutive_failures + 1,
                 first_failure_at = COALESCE(first_failure_at, ?1),
                 last_error = ?2
              WHERE id = ?3",
-            params![now.to_rfc3339(), err_msg, node_id],
+            params![db_time(now), err_msg, node_id],
         )?;
         Ok(())
     }
@@ -321,7 +314,7 @@ impl Storage {
         &self,
         host: &str,
         overrides: &AlarmPolicyOverride,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<()> {
         self.transaction(|tx| {
             let node_id = node_id_by_name(tx, host)?;
@@ -342,7 +335,7 @@ impl Storage {
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(node_id) DO UPDATE SET override_json = excluded.override_json,
                                                     updated_at = excluded.updated_at",
-                params![node_id, serde_json::to_string(overrides)?, now.to_rfc3339()],
+                params![node_id, serde_json::to_string(overrides)?, db_time(now)],
             )?;
             Ok(())
         })
@@ -447,9 +440,9 @@ fn insert_samples(
     snap: &NodeSnapshot,
     baseline: &[BaselineGpu],
     latency_ms: u64,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
-    let ts = now.timestamp();
+    let ts = now.as_second();
     // Zero total memory is how a node reports that the read failed.
     let memory = (snap.memory.total_bytes > 0).then_some(&snap.memory);
     conn.execute(

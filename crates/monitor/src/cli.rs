@@ -335,9 +335,10 @@ pub async fn run(cli: Cli) -> CliResult {
         }
         Command::SetupCode => {
             let core = open_existing(&load()?)?;
-            let code = core
-                .storage
-                .issue_setup_code(core.now(), chrono::Duration::minutes(SETUP_CODE_MINUTES))?;
+            let code = core.storage.issue_setup_code(
+                core.now(),
+                jiff::SignedDuration::from_mins(SETUP_CODE_MINUTES),
+            )?;
             show(json, serde_json::json!({ "setup_code": code }), |_| {
                 format!(
                     "Setup code: {code}\nEnter it in the web UI within {SETUP_CODE_MINUTES} \

@@ -1,4 +1,4 @@
-use chrono::DateTime;
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 use seebeck_protocol::HistoryPoint;
 
@@ -126,7 +126,7 @@ impl Storage {
         let mut points = Vec::new();
         for row in rows {
             let (ts, value, min, max): (i64, f64, f64, f64) = row?;
-            if let Some(ts) = DateTime::from_timestamp(ts, 0) {
+            if let Ok(ts) = Timestamp::from_second(ts) {
                 points.push(HistoryPoint {
                     ts,
                     value: round1(value),

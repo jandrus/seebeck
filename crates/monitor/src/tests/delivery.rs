@@ -1,10 +1,12 @@
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
+use jiff::tz::TimeZone;
 use seebeck_protocol::{AlertConditionKind, NodeSnapshot};
 use std::time::Duration;
 
 use super::*;
+use crate::notify;
 use crate::storage::alerts::{NotificationKind, QueuedNotification};
 use crate::telegram::{TelegramNotifier, batches};
 
@@ -259,4 +261,13 @@ async fn an_alarm_whose_message_was_too_old_is_announced_again() {
     b.run("rig-01", 10, hot).await;
     b.clock.advance(3600);
     assert_eq!(b.deliver().await.len(), 1);
+}
+
+#[test]
+fn messages_show_local_time_as_it_was_that_day() {
+    let new_york = || TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    let shown = |t: &str| notify::day_and_time(t.parse().unwrap(), new_york());
+    assert_eq!(shown("2026-11-01T05:59:00Z"), "01 Nov 01:59");
+    assert_eq!(shown("2026-11-01T06:01:00Z"), "01 Nov 01:01");
+    assert_eq!(shown("2026-07-04T03:30:00Z"), "03 Jul 23:30");
 }

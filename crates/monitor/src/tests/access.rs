@@ -138,7 +138,7 @@ pub async fn signed_in(b: &Bench, name: &str, role: UserRole, grant: &[&str]) ->
 async fn the_first_admin_needs_the_setup_code() {
     let b = Bench::new();
     let web = Web::new(&b);
-    let hour = chrono::Duration::hours(1);
+    let hour = jiff::SignedDuration::from_hours(1);
     let old = b.core.storage.issue_setup_code(b.core.now(), hour).unwrap();
     let code = b.core.storage.issue_setup_code(b.core.now(), hour).unwrap();
     let bootstrap = async |code: &str| {

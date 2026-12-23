@@ -164,7 +164,7 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
     out.push_str("# TYPE seebeck_collected_timestamp_seconds gauge\n");
     out.push_str(&format!(
         "seebeck_collected_timestamp_seconds{{host=\"{host}\"}} {}\n",
-        snap.collected_at.timestamp()
+        snap.collected_at.as_second()
     ));
 
     for g in &snap.gpus {

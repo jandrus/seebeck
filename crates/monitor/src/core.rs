@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use seebeck_protocol::{
     AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertEvent, AlertState,
     BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
@@ -26,7 +26,7 @@ use crate::telegram::Notifier;
 /// Seam for deterministic time in unit tests.
 pub trait Clock: Send + Sync {
     /// Wall clock. It can jump when the system clock is corrected.
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
     /// Monotonic clock, for schedules and time limits.
     fn instant(&self) -> Instant;
 }
@@ -34,8 +34,8 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     fn instant(&self) -> Instant {
@@ -54,7 +54,7 @@ struct PollState {
     /// When a cycle last ended, successful or not.
     returned: Option<Instant>,
     /// When a cycle last recorded everything it polled.
-    completed: Option<(Instant, DateTime<Utc>)>,
+    completed: Option<(Instant, Timestamp)>,
     error: Option<String>,
     last_polled: HashMap<i64, Instant>,
 }
@@ -107,7 +107,7 @@ impl MonitorCore {
         }
     }
 
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
 
@@ -276,7 +276,7 @@ impl MonitorCore {
         self.clock.instant().saturating_duration_since(last) <= self.poll_time_limit()
     }
 
-    pub fn last_poll_completed_at(&self) -> Option<DateTime<Utc>> {
+    pub fn last_poll_completed_at(&self) -> Option<Timestamp> {
         self.poll_state().completed.map(|(_, at)| at)
     }
 

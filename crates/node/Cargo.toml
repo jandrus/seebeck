@@ -11,9 +11,9 @@ path = "src/main.rs"
 [dependencies]
 seebeck-protocol.workspace = true
 axum.workspace = true
-chrono.workspace = true
 clap.workspace = true
 ipnet = "2"
+jiff.workspace = true
 nvml-wrapper = "0.13"
 sd-notify = "0.5"
 serde.workspace = true

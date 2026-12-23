@@ -1,6 +1,7 @@
 //! What Telegram messages and emails have in common.
 
-use chrono::{DateTime, Local, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use reqwest::Url;
 use seebeck_protocol::{AlertConditionKind, AlertSeverity};
 use std::time::Duration;
@@ -68,8 +69,14 @@ pub fn times(n: &QueuedNotification) -> String {
     }
 }
 
-fn local(t: DateTime<Utc>) -> String {
-    t.with_timezone(&Local).format("%d %b %H:%M").to_string()
+fn local(t: Timestamp) -> String {
+    day_and_time(t, TimeZone::system())
+}
+
+pub fn day_and_time(t: Timestamp, zone: TimeZone) -> String {
+    t.to_zoned_datetime(zone)
+        .strftime("%d %b %H:%M")
+        .to_string()
 }
 
 pub fn details(n: &QueuedNotification) -> String {

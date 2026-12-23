@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use seebeck_protocol::{
     AlertConditionKind, AlertEvent, AlertResolution, AlertSeverity, AlertState,
@@ -7,7 +7,7 @@ use seebeck_protocol::{
 use std::collections::HashMap;
 
 use super::nodes::node_id_by_name;
-use super::{Result, Storage, StorageError, name_of, opt_dt, parse_dt};
+use super::{Result, Storage, StorageError, db_time, name_of, opt_dt, parse_dt};
 
 /// An open incident with what the alert engine needs to know about it.
 #[derive(Debug, Clone)]
@@ -26,7 +26,7 @@ pub type Announcements = HashMap<Channel, Announced>;
 pub struct Announced {
     /// Highest severity a notification was queued for.
     pub severity: AlertSeverity,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 /// What a rule found, ready to be written to an incident.
@@ -92,7 +92,7 @@ pub struct QueuedNotification {
 #[derive(Debug, Clone, Default)]
 pub struct QueueState {
     pub pending: usize,
-    pub oldest: Option<DateTime<Utc>>,
+    pub oldest: Option<Timestamp>,
     pub last_error: Option<String>,
 }
 
@@ -156,7 +156,7 @@ pub fn open_incident(
     kind: AlertConditionKind,
     device_id: Option<&str>,
     d: &AlertDetails,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<i64> {
     conn.execute(
         "INSERT INTO alerts (node_id, fingerprint, kind, device_id, severity, device, metric,
@@ -173,7 +173,7 @@ pub fn open_incident(
             d.value,
             d.threshold,
             d.message,
-            now.to_rfc3339()
+            db_time(now)
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -184,7 +184,7 @@ pub fn confirm_incident(
     conn: &Connection,
     id: i64,
     d: &AlertDetails,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     conn.execute(
         "UPDATE alerts SET severity = ?1, device = ?2, metric = ?3, value = ?4, threshold = ?5,
@@ -197,7 +197,7 @@ pub fn confirm_incident(
             d.value,
             d.threshold,
             d.message,
-            now.to_rfc3339(),
+            db_time(now),
             id
         ],
     )?;
@@ -216,12 +216,12 @@ pub fn close_incident(
     conn: &Connection,
     id: i64,
     resolution: AlertResolution,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     conn.execute(
         "UPDATE alerts SET state = 'resolved', resolved_at = ?1, resolution = ?2, no_data = 0
          WHERE id = ?3 AND state = 'firing'",
-        params![now.to_rfc3339(), name_of(resolution), id],
+        params![db_time(now), name_of(resolution), id],
     )?;
     Ok(())
 }
@@ -234,9 +234,9 @@ pub fn queue_notification(
     channel: Channel,
     kind: NotificationKind,
     event: &AlertEvent,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
-    let now = now.to_rfc3339();
+    let now = db_time(now);
     conn.execute(
         "INSERT INTO notifications (alert_id, channel, kind, event_json, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -281,8 +281,8 @@ impl Storage {
     pub fn pending_notifications(
         &self,
         channel: Channel,
-        now: DateTime<Utc>,
-        max_age: Duration,
+        now: Timestamp,
+        max_age: SignedDuration,
         limit: usize,
     ) -> Result<Vec<QueuedNotification>> {
         self.transaction(|tx| {
@@ -304,13 +304,13 @@ impl Storage {
         })
     }
 
-    pub fn mark_notifications_sent(&self, ids: &[i64], now: DateTime<Utc>) -> Result<()> {
+    pub fn mark_notifications_sent(&self, ids: &[i64], now: Timestamp) -> Result<()> {
         self.transaction(|tx| {
             for id in ids {
                 tx.execute(
                     "UPDATE notifications SET sent_at = ?1, attempts = attempts + 1,
                                               last_error = NULL WHERE id = ?2",
-                    params![now.to_rfc3339(), id],
+                    params![db_time(now), id],
                 )?;
             }
             Ok(())
@@ -363,7 +363,7 @@ impl Storage {
 
     /// Every open incident, without a limit: a critical one must never fall off the end.
     /// `silenced` is worked out now, so a new silence shows before the next poll.
-    pub fn list_firing_alerts(&self, now: DateTime<Utc>) -> Result<Vec<FiringAlert>> {
+    pub fn list_firing_alerts(&self, now: Timestamp) -> Result<Vec<FiringAlert>> {
         let conn = self.conn();
         let silences = active_silences(&conn, now)?;
         let mut alerts = firing(&conn)?;
@@ -409,14 +409,14 @@ impl Storage {
         &self,
         req: &CreateSilenceRequest,
         created_by: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<SilenceRecord> {
         if !(1..=43_200).contains(&req.duration_minutes) {
             return Err(StorageError::Validation(
                 "duration_minutes must be between 1 and 43200 (30 days)".into(),
             ));
         }
-        let ends_at = now + Duration::minutes(i64::from(req.duration_minutes));
+        let ends_at = now + SignedDuration::from_mins(i64::from(req.duration_minutes));
         let host = req.host.as_deref().map(str::trim).filter(|h| !h.is_empty());
         self.transaction(|tx| {
             // An unknown host is an error, so a typo cannot look like a working silence.
@@ -429,8 +429,8 @@ impl Storage {
                     req.kind.map(|k| k.as_str()),
                     req.reason.trim(),
                     created_by,
-                    now.to_rfc3339(),
-                    ends_at.to_rfc3339()
+                    db_time(now),
+                    db_time(ends_at)
                 ],
             )?;
             Ok(SilenceRecord {
@@ -445,7 +445,7 @@ impl Storage {
         })
     }
 
-    pub fn list_active_silences(&self, now: DateTime<Utc>) -> Result<Vec<SilenceRecord>> {
+    pub fn list_active_silences(&self, now: Timestamp) -> Result<Vec<SilenceRecord>> {
         Ok(active_silences(&self.conn(), now)?
             .into_iter()
             .map(|s| s.record)
@@ -466,8 +466,8 @@ impl Storage {
 fn drop_outdated(
     conn: &Connection,
     channel: Channel,
-    now: DateTime<Utc>,
-    oldest: DateTime<Utc>,
+    now: Timestamp,
+    oldest: Timestamp,
 ) -> Result<()> {
     let channel = name_of(channel);
     let silences = active_silences(conn, now)?;
@@ -503,7 +503,7 @@ fn drop_outdated(
     for (id, alert) in outdated {
         conn.execute(
             "UPDATE notifications SET dropped_at = ?1 WHERE id = ?2",
-            params![now.to_rfc3339(), id],
+            params![db_time(now), id],
         )?;
         // Whoever reads this channel knows only what was sent. If the incident is still
         // open, the rest is news again. MIN prefers 'critical' to 'warning'.
@@ -525,13 +525,13 @@ fn drop_outdated(
     Ok(())
 }
 
-pub fn active_silences(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<ActiveSilence>> {
+pub fn active_silences(conn: &Connection, now: Timestamp) -> Result<Vec<ActiveSilence>> {
     let mut stmt = conn.prepare(
         "SELECT s.id, n.name, s.kind, s.reason, s.created_by, s.starts_at, s.ends_at, s.node_id
          FROM silences s LEFT JOIN nodes n ON n.id = s.node_id
          WHERE s.ends_at > ?1 ORDER BY s.ends_at",
     )?;
-    let mut rows = stmt.query(params![now.to_rfc3339()])?;
+    let mut rows = stmt.query(params![db_time(now)])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         let kind: Option<String> = r.get(2)?;

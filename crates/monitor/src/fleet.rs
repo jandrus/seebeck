@@ -1,6 +1,6 @@
 //! Read-only views of the fleet, shared by the web UI, the HTTP API, the CLI and MCP.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use seebeck_protocol::{
     AlarmPolicy, AlertEvent, AlertSeverity, AnomalyItem, CompareHostEntry, CompareHostsResult,
     CpuVendor, FleetCounts, FleetGpuEntry, FleetOverview, FleetStatus, FleetSummary, GpuMetrics,
@@ -257,13 +257,13 @@ impl MonitorCore {
             (None, None)
         };
 
-        let window_sec = parse_window(window)?.num_seconds();
+        let window_sec = parse_window(window)?.as_secs();
         let bucket_sec = (window_sec as u64).div_ceil(max_points.clamp(1, 1000) as u64);
         let series = self.storage.query_series(
             node.config.id,
             metric,
             gpu_id.as_deref(),
-            self.now().timestamp() - window_sec,
+            self.now().as_second() - window_sec,
             bucket_sec,
         )?;
         Ok(MetricHistoryResponse {
@@ -519,7 +519,7 @@ fn host_status(
     policy: &AlarmPolicy,
     alerts: &[AlertEvent],
     default_interval_sec: u64,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> HostStatus {
     if !node.config.enabled {
         return HostStatus::Disabled;
@@ -535,7 +535,7 @@ fn host_status(
     }
     let interval = node.poll_interval_sec(default_interval_sec);
     let limit = rules::stale_limit_sec(node, policy, interval);
-    if (now - last).num_seconds() > limit as i64 {
+    if (now - last).as_secs() > limit as i64 {
         return HostStatus::Stale;
     }
     match alerts
@@ -581,7 +581,7 @@ fn count_host(c: &mut FleetCounts, h: &FleetHost) {
     }
 }
 
-fn rollup(h: &FleetHost, scope: ReadScope, now: DateTime<Utc>) -> HostRollup {
+fn rollup(h: &FleetHost, scope: ReadScope, now: Timestamp) -> HostRollup {
     let node = &h.node;
     let snap = node.latest_snapshot.as_ref();
     let gpus = snap.map_or(&[][..], |s| &s.gpus);
@@ -612,7 +612,7 @@ fn rollup(h: &FleetHost, scope: ReadScope, now: DateTime<Utc>) -> HostRollup {
         last_seen_at: node.last_seen_at,
         data_age_sec: node
             .last_reading_at()
-            .map(|t| (now - t).num_seconds().max(0) as u64),
+            .map(|t| (now - t).as_secs().max(0) as u64),
         last_error: node.last_error.clone(),
     }
 }
@@ -688,7 +688,7 @@ fn gpu_vendor_name(v: GpuVendor) -> &'static str {
 }
 
 /// Parses windows such as `15m`, `6h` or `7d`, up to 90 days.
-pub fn parse_window(window: &str) -> Result<Duration, StorageError> {
+pub fn parse_window(window: &str) -> Result<SignedDuration, StorageError> {
     let invalid = || {
         StorageError::Validation(format!(
             "invalid window '{window}'; use for example 15m, 1h, 6h, 24h or 7d"
@@ -707,5 +707,5 @@ pub fn parse_window(window: &str) -> Result<Duration, StorageError> {
     if !(1..=90 * 1440).contains(&minutes) {
         return Err(invalid());
     }
-    Ok(Duration::minutes(minutes))
+    Ok(SignedDuration::from_mins(minutes))
 }

@@ -1,6 +1,8 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::schema::DateTime;
 
 use crate::{
     AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor, GpuMetrics,
@@ -84,7 +86,8 @@ pub struct AnomalyItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
     pub message: String,
-    pub since: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub since: Timestamp,
     pub no_data: bool,
     pub silenced: bool,
 }
@@ -125,7 +128,8 @@ pub struct HostRollup {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrape_latency_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_seen_at: Option<Timestamp>,
     /// Age of these readings: seconds since the host last sent a new one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_age_sec: Option<u64>,
@@ -141,12 +145,14 @@ pub struct HostList {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FleetSummary {
     pub schema_version: u32,
-    pub generated_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub generated_at: Timestamp,
     pub fleet_status: FleetStatus,
     #[serde(default)]
     pub problems: Vec<MonitorProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_poll_completed_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_poll_completed_at: Option<Timestamp>,
     pub counts: FleetCounts,
     /// Every firing alert, critical first. Silenced ones come last and do not affect `fleet_status`.
     pub anomalies: Vec<AnomalyItem>,
@@ -191,7 +197,8 @@ pub struct FleetGpuEntry {
     pub host: String,
     pub host_status: HostStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_seen_at: Option<Timestamp>,
     #[serde(flatten)]
     pub gpu: GpuMetrics,
 }
@@ -218,7 +225,8 @@ pub struct HostInspection {
     pub host: String,
     pub status: HostStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_seen_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_age_sec: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,7 +247,8 @@ pub struct HostInspection {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HistoryPoint {
-    pub ts: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub ts: Timestamp,
     /// Average over the bucket.
     pub value: f64,
     pub min: f64,
@@ -292,7 +301,8 @@ pub struct SensorMatch {
     pub host: String,
     pub host_status: HostStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_seen_at: Option<Timestamp>,
     pub sensor_type: String,
     pub device: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,7 +328,8 @@ pub struct MonitorHealth {
     pub status: String,
     pub problems: Vec<MonitorProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_poll_completed_at: Option<DateTime<Utc>>,
+    #[schemars(with = "Option<DateTime>")]
+    pub last_poll_completed_at: Option<Timestamp>,
     /// Notifications waiting to be delivered.
     pub notifications_pending: usize,
     pub version: String,
@@ -342,7 +353,8 @@ pub struct CliError {
 pub struct CliEnvelope<T> {
     pub ok: bool,
     pub schema_version: u32,
-    pub generated_at: DateTime<Utc>,
+    #[schemars(with = "DateTime")]
+    pub generated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,7 +366,7 @@ impl<T> CliEnvelope<T> {
         Self {
             ok: true,
             schema_version: crate::SCHEMA_VERSION,
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             data: Some(data),
             error: None,
         }
@@ -364,7 +376,7 @@ impl<T> CliEnvelope<T> {
         Self {
             ok: false,
             schema_version: crate::SCHEMA_VERSION,
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             data: None,
             error: Some(CliError {
                 code: code.into(),

@@ -1,7 +1,7 @@
 //! Gets queued notifications to people. Telegram and email are delivered apart, so that
 //! one of them failing does not delay the other.
 
-use chrono::Duration;
+use jiff::SignedDuration;
 use seebeck_protocol::{
     EmailSettingsUpdate, EmailSettingsView, MonitorProblem, TelegramSettingsUpdate,
     TelegramSettingsView,
@@ -19,7 +19,7 @@ use crate::storage::alerts::{Channel, QueuedNotification};
 use crate::telegram;
 
 /// How long an undelivered notification is worth sending.
-const MAX_AGE: Duration = Duration::hours(48);
+const MAX_AGE: SignedDuration = SignedDuration::from_hours(48);
 const BACKOFF_START: StdDuration = StdDuration::from_secs(15);
 const BACKOFF_MAX: StdDuration = StdDuration::from_secs(300);
 /// Time between two emails. What happens meanwhile goes into the next one, because
@@ -284,7 +284,7 @@ impl MonitorCore {
                         "{}: {} notification(s) could not be delivered since {}: {error}",
                         channel.label(),
                         queue.pending,
-                        oldest.format("%Y-%m-%d %H:%M UTC")
+                        oldest.strftime("%Y-%m-%d %H:%M UTC")
                     ),
                 ));
             }
