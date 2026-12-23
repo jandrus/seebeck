@@ -65,6 +65,7 @@ const EAGAIN: i32 = 11;
 const EACCES: i32 = 13;
 const ENOTDIR: i32 = 20;
 const EINVAL: i32 = 22;
+const ENOSYS: i32 = 38;
 
 /// 100 GiB, of which 40 are used, 5 are reserved for root and 55 can be used.
 const SOME: Counts = Counts {
@@ -401,6 +402,19 @@ fn file_systems_of_other_types_are_left_out() {
         m.mounts(&format!("30 20 0:50 / /data rw - {fs_type} {source} rw"));
         assert_left_out(&m, "/data", fs_type);
     }
+}
+
+/// The newer of the two NTFS drivers counts only the file entries that exist right now.
+/// Their number grows with every new file, so it says nothing about running out.
+#[test]
+fn the_inode_count_of_ntfs_is_no_limit() {
+    let m = Machine::new();
+    m.mounts("30 20 259:1 / /windows rw - ntfs /dev/nvme0n1p1 rw");
+    let sample = m.read();
+    let windows = at(&sample, "/windows");
+    assert!(windows.used_pct.is_some());
+    assert_eq!(windows.inodes_used_pct, None);
+    assert!(at(&sample, "/").inodes_used_pct.is_some());
 }
 
 #[test]
@@ -898,7 +912,7 @@ fn a_mount_that_changes_while_it_is_read_makes_the_list_incomplete() {
 
 #[test]
 fn a_disk_that_may_not_be_read_is_listed_without_readings() {
-    for (code, tries, why) in [(EACCES, 1, "permission"), (EAGAIN, 3, "from memory")] {
+    for (code, tries, why) in [(EACCES, 1, "permission"), (EAGAIN, 3, "may not enter")] {
         let m = Machine::new();
         m.mounts("30 20 259:1 / /data rw - ext4 /dev/nvme0n1p1 rw");
         m.refuse("/data", code);
@@ -950,6 +964,25 @@ fn an_old_kernel_is_not_asked_in_another_way() {
     assert_eq!(sample.items, None);
     assert!(sample.unsupported[0].reason.contains("5.12"));
     assert!(sample.errors.is_empty());
+}
+
+#[test]
+fn a_sandbox_that_blocks_the_call_is_not_taken_for_an_old_kernel() {
+    let m = Machine::new();
+    m.refuse("/", ENOSYS);
+    let sample = m.read();
+    assert_eq!(sample.items, None);
+    let reason = &sample.unsupported[0].reason;
+    assert!(reason.contains("RestrictSUIDSGID"), "{reason}");
+}
+
+/// systemd implements this setting by blocking `openat2` altogether, which is the only
+/// way to a mounted path. A node under it never reports a file system.
+#[test]
+fn the_service_does_not_block_the_way_to_the_disks() {
+    let unit = include_str!("../../../../packaging/systemd/seebeck-node.service");
+    let on = |l: &&str| l.starts_with("RestrictSUIDSGID=") || l.starts_with("SystemCallFilter=");
+    assert_eq!(unit.lines().find(on), None);
 }
 
 #[test]
@@ -1293,13 +1326,20 @@ fn a_drive_that_is_just_being_removed_makes_the_list_incomplete() {
     fs::remove_file(d.0.path().join(format!("{dir}/transport"))).unwrap();
     let sample = d.read();
     assert_eq!((sample.items, sample.complete), (Some(vec![]), false));
+}
 
-    // Removed while a file on it is open: the drive is gone, its subsystem is not.
+/// As seen on Linux 7.3: while its file system is still mounted, the subsystem stays, with
+/// a link to a controller that is not there any more.
+#[test]
+fn a_drive_pulled_out_while_it_is_mounted_is_gone() {
     let d = Drives::new();
     d.add(0, 0, "A");
-    fs::remove_file(d.0.path().join("class/nvme-subsystem/nvme-subsys0/nvme0")).unwrap();
+    let pulled = d.add(1, 1, "B");
+    fs::rename(d.0.path().join(pulled), d.0.path().join("pulled")).unwrap();
     let sample = d.read();
-    assert_eq!((sample.items, sample.complete), (Some(vec![]), true));
+    let names = sample.items.unwrap().into_iter().map(|i| i.name);
+    assert_eq!(names.collect::<Vec<_>>(), ["nvme0"]);
+    assert!(sample.complete, "otherwise nobody hears that it is missing");
 }
 
 /// Each of these costs the drive a command, and none of them is shown.

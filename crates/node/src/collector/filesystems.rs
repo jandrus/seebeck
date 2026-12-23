@@ -18,9 +18,12 @@ use crate::collector::mounts::{DevNum, Mount, MountTable, shows_all};
 
 const NAME: &str = "filesystems";
 
-const WATCHED: [&str; 9] = [
-    "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "vfat", "exfat", "ntfs3",
+const WATCHED: [&str; 10] = [
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3",
 ];
+
+/// Counts only the file entries that exist right now, and makes more when it needs them.
+const WITHOUT_INODE_LIMIT: &str = "ntfs";
 
 /// Kept in memory by the kernel, so passing through them never waits.
 const IN_MEMORY: [&str; 4] = ["tmpfs", "devtmpfs", "ramfs", "rootfs"];
@@ -174,7 +177,8 @@ enum Looked {
     LeftOut(&'static str),
     /// The mount table has changed in the meantime.
     Changed,
-    OldKernel,
+    /// The kernel offers no safe way to any path, for this reason.
+    NoWay(&'static str),
 }
 
 impl DiskSource<Filesystem> for FilesystemReader {
@@ -207,8 +211,12 @@ impl DiskSource<Filesystem> for FilesystemReader {
                 self.open(&c.mount.point)
             })
             .collect();
-        if looked.iter().any(|l| matches!(l, Looked::OldKernel)) {
-            return DiskSample::unsupported(NAME, "This needs Linux 5.12 or newer");
+        let no_way = looked.iter().find_map(|l| match l {
+            Looked::NoWay(reason) => Some(*reason),
+            _ => None,
+        });
+        if let Some(reason) = no_way {
+            return DiskSample::unsupported(NAME, reason);
         }
         progress.reading("the mount table");
         let table_now = match self.table() {
@@ -249,13 +257,19 @@ impl FilesystemReader {
             };
             return match Errno::from_io_error(&error) {
                 Some(Errno::AGAIN) if tries < 3 => continue,
-                Some(Errno::AGAIN) => Looked::Closed("the kernel cannot find it from memory"),
+                // With `CACHED` the kernel says the same when permission is missing.
+                Some(Errno::AGAIN) => Looked::Closed(
+                    "the node may not enter a folder above it, or the kernel does not have that folder in memory",
+                ),
                 Some(Errno::ACCESS | Errno::PERM) => {
                     Looked::Closed("the node has no permission for the folder it is in")
                 }
                 Some(Errno::NOTDIR) => Looked::LeftOut("only a single file of it is mounted"),
                 Some(Errno::NOENT | Errno::LOOP) => Looked::Changed,
-                Some(Errno::INVAL | Errno::NOSYS) => Looked::OldKernel,
+                Some(Errno::INVAL) => Looked::NoWay("This needs Linux 5.12 or newer"),
+                Some(Errno::NOSYS) => Looked::NoWay(
+                    "The system call openat2 is not available. This needs Linux 5.12 or newer, and no sandbox that blocks the call, as RestrictSUIDSGID=true does in a systemd service",
+                ),
                 _ => Looked::Failed(error),
             };
         }
@@ -304,7 +318,7 @@ fn add(sample: &mut DiskSample<Filesystem>, machine: &[u8], from: Candidate, loo
         Looked::Failed(e) => failed(format!("Failed opening {path}: {e}")),
         Looked::Closed(reason) => sample.note(&path, reason),
         Looked::LeftOut(reason) => return sample.note(&path, reason),
-        Looked::Changed | Looked::OldKernel => {
+        Looked::Changed | Looked::NoWay(_) => {
             sample.complete = false;
             return sample.note(&path, "it changed while it was read");
         }
@@ -332,7 +346,9 @@ fn add(sample: &mut DiskSample<Filesystem>, machine: &[u8], from: Candidate, loo
         used_bytes: sizes.used,
         free_bytes: sizes.free,
         used_pct: sizes.used_pct,
-        inodes_used_pct: sizes.inodes_used_pct,
+        inodes_used_pct: sizes
+            .inodes_used_pct
+            .filter(|_| mount.fs_type != WITHOUT_INODE_LIMIT),
     });
 }
 

@@ -24,8 +24,9 @@ InaccessiblePaths=-/root -/run/user
 PrivateTmp=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictSUIDSGID=true
 LockPersonality=true
+# RestrictSUIDSGID= must stay off: systemd implements it by blocking openat2, the only call
+# with which the node looks for disks. The service has no place to put such a file anyway.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 # NVIDIA's library alone maps tens of megabytes for every GPU.
 MemoryMax=256M

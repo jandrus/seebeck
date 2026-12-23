@@ -3,6 +3,7 @@
 
 use seebeck_protocol::{NvmeDrive, SensorError, UnsupportedReading};
 use std::collections::HashMap;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -86,7 +87,8 @@ fn found(entries: Result<Vec<PathBuf>, Refusal>, complete: &mut bool) -> Vec<Pat
 
 fn find_drive(subsystem: &Path, sample: &mut DiskSample<NvmeDrive>) -> Option<Drive> {
     let mut controllers = found(list(subsystem), &mut sample.complete);
-    controllers.retain(|c| is_numbered(&file_name(c), "nvme"));
+    // The link to a controller outlives it for as long as its file system is mounted.
+    controllers.retain(|c| is_numbered(&file_name(c), "nvme") && !is_gone(c));
     controllers.sort_by_key(|c| number(&file_name(c)));
     for controller in &controllers {
         let Some(transport) = read(&controller.join("transport")) else {
@@ -103,6 +105,10 @@ fn find_drive(subsystem: &Path, sample: &mut DiskSample<NvmeDrive>) -> Option<Dr
         controllers,
         address,
     })
+}
+
+fn is_gone(controller: &Path) -> bool {
+    fs::metadata(controller).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 impl Drive {
