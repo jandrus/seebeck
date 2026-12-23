@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 0 360 472" width="360" height="472" role="img" aria-label="How Seebeck works" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<text x="1" y="16" font-size="17" fill="#9198a1" font-weight="600">Every machine</text>
+<path d="M57 80V122l14 14H165l14 14V200" stroke="#D07949" stroke-width="6" fill="none"/>
+<path d="M179 80V200" stroke="#D07949" stroke-width="6" fill="none"/>
+<path d="M301 80V122l-14 14H193l-14 14V200" stroke="#D07949" stroke-width="6" fill="none"/>
+<path d="M1 38l10 -10H113V84l-10 10H1z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="11" y="56" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">seebeck-</text>
+<text x="11" y="78" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">node</text>
+<path d="M123 38l10 -10H235V84l-10 10H123z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="133" y="56" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">seebeck-</text>
+<text x="133" y="78" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">node</text>
+<path d="M245 38l10 -10H357V84l-10 10H245z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="255" y="56" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">seebeck-</text>
+<text x="255" y="78" font-size="15" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">node</text>
+<path d="M1 200l10 -10H357V312l-10 10H1z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<g transform="translate(16 205) scale(2.2)"><path fill="#D07949" d="M1 5 5 1H15V4H5V9H10V11H1Z"/><path fill="#128397" d="M15 11 11 15H1V12H11V7H6V5H15Z"/></g>
+<text x="60" y="229" font-size="19" fill="#f0f6fc" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">seebeck</text>
+<text x="150" y="229" font-size="16" fill="#9198a1" font-weight="400">on one machine</text>
+<text x="16" y="264" font-size="16" fill="#f0f6fc" font-weight="400">asks every node, stores the history,</text>
+<text x="16" y="287" font-size="16" fill="#f0f6fc" font-weight="400">checks the limits, sends the alerts</text>
+<text x="16" y="310" font-size="16" fill="#f0f6fc" font-weight="400">and serves the web page</text>
+<path d="M179 323V358l-14 14H71l-14 14V392" stroke="#128397" stroke-width="6" fill="none"/>
+<path d="M179 323V392" stroke="#128397" stroke-width="6" fill="none"/>
+<path d="M179 323V358l14 14H287l14 14V392" stroke="#128397" stroke-width="6" fill="none"/>
+<path d="M1 396l10 -10H113V460l-10 10H1z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="11" y="413" font-size="16" fill="#f0f6fc" font-weight="600">Browser</text>
+<text x="11" y="436" font-size="15" fill="#9198a1" font-weight="400">computer,</text>
+<text x="11" y="456" font-size="15" fill="#9198a1" font-weight="400">phone</text>
+<path d="M123 396l10 -10H235V460l-10 10H123z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="133" y="413" font-size="16" fill="#f0f6fc" font-weight="600">Messages</text>
+<text x="133" y="436" font-size="15" fill="#9198a1" font-weight="400">Telegram,</text>
+<text x="133" y="456" font-size="15" fill="#9198a1" font-weight="400">email</text>
+<path d="M245 396l10 -10H357V460l-10 10H245z" fill="#151b23" stroke="#3d444d" stroke-width="2"/>
+<text x="255" y="413" font-size="16" fill="#f0f6fc" font-weight="600">Terminal</text>
+<text x="255" y="436" font-size="15" fill="#9198a1" font-weight="400">scripts,</text>
+<text x="255" y="456" font-size="15" fill="#9198a1" font-weight="400">AI agents</text>
+</svg>

@@ -1,113 +1,228 @@
-<img src="web/public/logo.svg" width="96" height="96" alt="">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-dark.svg">
+    <img src="docs/media/banner-light.svg" width="100%" alt="Seebeck">
+  </picture>
+</h1>
 
-# Seebeck
+<p align="center">
+  <b>The temperature and load of every CPU and GPU on your Linux machines, on one page.</b><br>
+  You get a Telegram message or an email when one is too hot or a machine stops answering.
+</p>
 
-**Agent-first, zero-Docker Linux hardware fleet monitor** written in Pure Rust.
+<p align="center">
+  <a href="#try-it">Try it</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#alerts">Alerts</a> ·
+  <a href="#scripts-and-ai-agents">Scripts and AI agents</a> ·
+  <a href="#what-has-been-tested">What has been tested</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
-Named after the **Seebeck thermoelectric effect** (how thermocouples convert heat across metal junctions into a measurable signal), Seebeck splits monitoring cleanly into two native binaries:
+<p><a href="docs/media/tour.mp4">
+  <picture>
+    <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/phone.webp">
+    <source media="(max-width: 640px)" srcset="docs/media/tour-phone.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/tour-still.webp">
+    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines and ten GPUs. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alarm appears, and the alarm ends after the GPU has cooled down.">
+  </picture>
+</a></p>
 
-- **`seebeck-node`** — Stateless, strictly **HTTP `GET`/`HEAD`-only** daemon installed on every monitored Linux machine. Zero stored thresholds, zero secrets, zero ROCm/CUDA/DCGM dependencies. Collects `% CPU`, `% RAM`, Intel (`coretemp`) & AMD (`k10temp`/`zenpower`) CPU temperatures, NVIDIA GPUs (runtime `dlopen` of `libnvidia-ml.so.1`), AMD GPUs (mainline Linux kernel `amdgpu` DRM sysfs + `hwmon`), mixed NVIDIA + AMD hosts, and structured `sensor_errors[]`.
-- **`seebeck`** (`seebeck-monitor`) — Single native binary running on 1 central Linux host with embedded **SQLite WAL** history, embedded dark **Web UI** (`rust-embed`), full Web UI configuration (Telegram and email, all alarm conditions, offline & sensor-error notifications, node management, and RBAC users with initial `admin` + `viewer` accounts with editable permissions), **Telegram** and **email** alerting, agent-first **CLI (`--json`, `--schema`, `check`)**, **read-only MCP server (`seebeck mcp`)**, and bundled **Agent Skill (`seebeck skill install`)**.
+<p align="center"><sub>
+  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (51 seconds, MP4).<br>
+  In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
+  The alarm wait was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
+</sub></p>
 
-## Platform roadmap
+> [!IMPORTANT]
+> Seebeck 0.2.0 is **not released yet**. There is nothing to download or install from a package manager. You can [build it from this source code](#try-it) on Linux.
 
-Linux x86-64 and ARM64 are the primary targets for both Rust programs. Windows
-x86-64 is planned after Linux stabilization. The first Windows trial will pair
-a Windows node with the Linux monitor and verify temperatures before sign-in.
-See the [platform roadmap](docs/PLATFORM-ROADMAP.md) for current testing status
-and hardware requirements.
+## Is it for you?
 
-## Quick Start (Local Development / Pilot)
+**Yes**, if you look after a few Linux machines, at home, in a lab or in a small company, and want to know how warm and how busy their CPUs and GPUs are. You run it yourself: two native programs written in Rust, no Docker, no cloud account.
+
+**Not today**, if you need Windows or macOS, or want to watch disks, network traffic or single processes. Seebeck reads CPU, memory and GPU, and nothing else.
+
+## What you see
+
+### Every GPU in one table
+
+NVIDIA and AMD cards stand side by side, also when one machine has both. A reading turns amber at your warning limit and red at your critical limit.
+
+<p>
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/media/gpus-phone.webp">
+    <img src="docs/media/gpus.webp" width="100%" alt="Table of ten GPUs on four machines with their temperatures. GPU 1 on atlas, an NVIDIA GeForce RTX 4090, is too hot and marked red.">
+  </picture>
+</p>
+
+The table also shows GPU memory and power. A second table shows each machine with its CPU temperature, CPU use and memory.
+
+### What happened before, and on your phone
+
+Choose a period from 15 minutes to 7 days, one machine, or one GPU vendor. The page fits a phone too. Readings are kept for 30 days, unless you choose another time.
+
+<p align="center">
+  <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
+  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 92.4 °C, and the active alarm are marked red.">
+</p>
+
+## How it works
+
+<p>
+<picture>
+  <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/media/how-it-works-phone-dark.svg">
+  <source media="(max-width: 640px)" srcset="docs/media/how-it-works-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/how-it-works-dark.svg">
+  <img src="docs/media/how-it-works-light.svg" width="100%" alt="Diagram. The program seebeck-node runs on every machine and reads CPU, memory and GPU. The program seebeck runs on one machine, asks every node, stores the history, checks the limits, sends the alerts and serves the web page. You use it in a browser, through Telegram and email, or from the command line.">
+</picture>
+</p>
+
+- **`seebeck-node`** runs on every machine you want to watch. It answers read requests and refuses all others. It stores no history, limits or passwords.
+- **`seebeck`** runs on one machine, which can be one of those you watch. It asks each node every 10 seconds and keeps everything in one SQLite database. The web page is part of the program.
+
+You set the limits, alerts, machines and users on the web page, not in files. A `viewer` account can look but not change anything, unless you give it more permissions.
+
+<details>
+<summary><b>Which values are read, and where they come from</b></summary>
+
+| Part | Values | Source |
+|---|---|---|
+| CPU | use, temperature | `/proc`, and the kernel drivers `coretemp` (Intel), `k10temp` or `zenpower` (AMD) |
+| Memory | used and total | `/proc` |
+| NVIDIA GPU | temperature, use, memory, power | NVIDIA's `libnvidia-ml.so.1`, which comes with the driver and is loaded when the node runs |
+| AMD GPU | temperature, hotspot, use, memory, power | the `amdgpu` driver of the Linux kernel (`sysfs` and `hwmon`) |
+
+- You do not need ROCm, CUDA or DCGM.
+- One machine can have NVIDIA and AMD cards together.
+- A sensor that fails is reported in a list of errors, `sensor_errors[]`. A value that the hardware does not have is reported separately and is not a fault.
+- A node also answers on `/metrics` in the Prometheus text format.
+
+</details>
+
+## Alerts
+
+<p align="center">
+  <img src="docs/media/alarm.webp" width="403" alt="An active alarm: GPU 1 on atlas is at 90.0 °C, threshold 85.0 °C, level critical. A button mutes the machine for one hour.">
+</p>
+
+- **A short peak does not wake you.** A limit must be passed for a time that you choose before an alert is sent.
+- **No answer is not good news.** When a machine stops answering, its open alerts stay open. An alert about a hot GPU ends only when a new reading shows that the GPU has cooled down.
+- **You hear when it gets worse.** A warning that becomes critical sends a new message at once.
+- **Telegram and email do not depend on each other.** If one of them fails, the other still delivers.
+- **More than heat.** Seebeck also reports machines that are offline, sensors that fail, and a GPU that was there before and is gone.
+
+Useful limits are set from the start. You can change them for all machines or for a single one, and mute alerts while you work on a machine.
+
+<p>
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/media/limits-phone.webp">
+    <img src="docs/media/limits.webp" width="100%" alt="Settings page with alarm limits, such as GPU temperature: warning at 80 °C, critical at 85 °C, for 120 seconds. Each limit can be switched off.">
+  </picture>
+</p>
+
+Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.md) explains Telegram, Gmail and company mail servers, and lists all limits.
+
+## Try it
+
+You need Linux, [Rust](https://www.rust-lang.org/tools/install) 1.89 or newer, a C compiler, and [Node.js](https://nodejs.org/) 22 or newer with npm. Node.js is only needed for the build.
+
+**1. Build both programs.** Run this in the folder with the source code:
 
 ```bash
-# 1. Build embedded Web UI
-cd web && npm ci && npm run build && cd ..   # first: the monitor embeds web/dist
-
-# 2. Build & test Rust workspace
-cargo test --workspace
+cd web && npm ci && npm run build && cd ..   # first, because the monitor contains the web page
 cargo build --release --workspace
+```
 
-# 3. Inspect local machine hardware (node)
-./target/release/seebeck-node doctor --json
-./target/release/seebeck-node snapshot --json
+**2. See what Seebeck finds in this machine.** This starts nothing and changes nothing:
 
-# 4. Run node (strictly read-only HTTP GET on :9110)
+```bash
+./target/release/seebeck-node doctor
+```
+
+**3. Start the node, and the monitor in a second terminal.** Both can only be reached from this machine:
+
+```bash
 ./target/release/seebeck-node serve --bind 127.0.0.1:9110
+```
 
-# 5. Run central monitor (Web UI + API on :8080)
+```bash
 ./target/release/seebeck serve --db ./seebeck.db --bind 127.0.0.1:8080
 ```
 
-The monitor prints a one-time **setup code** in its log. Open `http://127.0.0.1:8080` and enter it to create your initial `admin` account. Then add your `seebeck-node` URLs, set alarm thresholds, turn on Telegram or email alerts, and add `viewer` users with customizable permissions.
+**4. Open <http://127.0.0.1:8080>.** The monitor has printed a one-time **setup code** in its terminal. Enter it to create your administrator account. Then open **Settings → Hosts** and add `http://127.0.0.1:9110`.
 
-### Email alerts
+To stop, press <kbd>Ctrl</kbd>+<kbd>C</kbd> in both terminals. To remove the trial, delete all files whose names start with `seebeck.db`.
 
-Seebeck sends email through a mailbox you already have. Open **Settings → Email** in the Web UI and enter the mail server, your username and password, and who gets the alerts. **Save and send a test** shows at once whether it works.
+**Next:** [add more machines and start Seebeck with the system](docs/INSTALLATION.md).
 
-| Mailbox | Server | Port | Encryption | Password |
-|---|---|---|---|---|
-| Gmail | `smtp.gmail.com` | 587 | STARTTLS | an [app password](https://support.google.com/accounts/answer/185833), which needs 2-Step Verification |
-| Your own or a company server | ask its administrator | 587 or 465 | STARTTLS or TLS | the one of that mailbox |
+> [!WARNING]
+> The web page uses plain HTTP, and at first anyone who can reach it can look at the dashboard without an account. Before you open it to a network, read [Security](docs/INSTALLATION.md#security).
 
-- Microsoft is ending password sign-in for sending mail (SMTP AUTH) in Microsoft 365, so those mailboxes may refuse. Signing in with Microsoft is not supported yet.
-- A mail server with a private certificate works when the monitor's machine trusts its authority.
-- After one email, the next one follows a minute later at the earliest and covers everything that happened in between.
-- The password is stored in the monitor's database, which only its service account can read. The API, CLI and logs never show it.
+## Scripts and AI agents
 
-## Native Linux Installation (AUR & Debian/Ubuntu APT)
+The `seebeck` command asks the running monitor. `seebeck check` answers with its exit code, so a script needs no text parsing:
 
-### One-Command Installer & Setup Wizard
+<p>
+  <picture>
+    <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/cli-phone-still.webp">
+    <source media="(max-width: 640px)" srcset="docs/media/cli-phone.gif">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/cli-still.webp">
+    <img src="docs/media/cli.gif" width="100%" alt="Terminal recording. seebeck status lists five healthy machines and seebeck check ends with exit code 0. After a fan on atlas stops, seebeck check ends with exit code 11, seebeck alerts names the hot GPU, and seebeck history shows its lowest, average and highest temperature.">
+  </picture>
+</p>
 
-```bash
-# On each monitored Linux node:
-sudo ./scripts/install.sh node
+| Exit code of `seebeck check` | Meaning |
+|---|---|
+| `0` | healthy |
+| `10` | warning |
+| `11` | critical, or a machine is offline |
+| `1` | error, or the state is not known |
 
-# On the single central monitor machine:
-sudo ./scripts/install.sh monitor
+In the trial above, write `./target/release/seebeck` instead of `seebeck`.
 
-# Headless / agentic deployment (zero prompts):
-sudo ./scripts/install.sh node --non-interactive --bind 0.0.0.0:9110 --allow-from 10.0.1.5
-```
+AI agents get the same data in the form that suits them:
 
-After installing the monitor:
-
-- **First administrator:** pass `--admin-user` and `--admin-password-file` to the installer, or run `sudo seebeck setup-code` and enter the code in the web UI.
-- **CLI and MCP without sudo:** `sudo usermod -aG seebeck $USER`, then sign out and in again. Members of the `seebeck` group can read the whole fleet's status, but change nothing.
-- **Who can read a node:** `--allow-from` takes the monitor's address, or networks. The node itself refuses everyone else. Without it, anyone who can reach the port can read the hardware data. `--allow-from any` removes an earlier limit.
-
-- **Arch / CachyOS AUR:** PKGBUILDs live in `packaging/aur/` (`seebeck`, `seebeck-node-bin`, `seebeck-monitor-bin`).
-- **Debian / Ubuntu APT:** `.deb` specs live in `packaging/nfpm/`, published as a GPG-signed DEB822 APT repository via `.github/workflows/release.yml`.
-
-### Upgrading from v0.1.0
-
-Upgrade the nodes and the monitor. The first start of the new monitor converts the database and keeps the old one next to it as `monitor.db.v1-backup`. If v0.1.0 left the database owned by root, run `sudo seebeck setup` once to repair that.
-
-### Encryption
-
-The web UI is plain HTTP, so on a network you do not trust, passwords can be read in transit. Bind the monitor to `127.0.0.1:8080` and put a reverse proxy with TLS in front of it, such as Caddy or nginx. Sign-in attempts are limited per client address, and behind a proxy all clients share one address, so someone guessing passwords can slow down sign-in for everybody.
-
-### Knowing that the monitor itself is alive
-
-A dead monitor cannot send an alert. systemd restarts it if it crashes or its polling stops. To notice a dead machine, run `seebeck check` or request `GET /api/v1/health` (503 when it is not monitoring) from another system, such as Nagios or an uptime checker.
-
-## Agentic Interfaces (Read-Only)
-
-The CLI and the MCP server ask the running monitor over a local socket. They do not open the database.
-
-- **CLI (`--json` + deterministic exit codes):**
-  ```bash
-  seebeck status --json
-  seebeck host rig-01 --json
-  seebeck history rig-01 --metric gpu_temp_c --gpu 0 --window 1h --json
-  seebeck check --json          # 0=healthy, 1=error or unknown, 10=warning, 11=critical
-  seebeck schema                # Draft 2020-12 JSON Schema
-  seebeck skill install         # installs ~/.agents/skills/seebeck/SKILL.md
-  ```
-- **MCP Server (`stdio`):**
+- **MCP server** with six tools, all read-only. Add it to your agent:
   ```json
   { "mcpServers": { "seebeck": { "command": "seebeck", "args": ["mcp"] } } }
   ```
-- **HTTP `GET` Discovery:** `GET /api/v1/summary`, `GET /llms.txt`, `GET /openapi.json`.
+- **JSON** from every query with `--json`, and `seebeck schema` for its exact form.
+- **Agent skill:** `seebeck skill install` teaches an agent how to look for a problem.
+
+Then ask it, for example:
+
+> Which GPU is the hottest now? How hot did it get in the last hour? Has any machine stopped answering?
+
+An agent can look, but it cannot change limits, mute alerts or read passwords through these. [Scripts and AI agents](docs/AUTOMATION.md) has all commands, the Nagios option and the HTTP addresses.
+
+## What has been tested
+
+| Part | State |
+|---|---|
+| Linux x86-64 with one NVIDIA GPU | **Tested** on a real machine |
+| Several machines together | Tested with simulated machines |
+| AMD GPUs, several GPUs in one machine, ARM64 | Built in, **not yet tested on real hardware** |
+| Email | Tested with a test mail server, not yet with a real mailbox |
+| Telegram | Built in, no real message sent yet |
+| Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
+| Windows x86-64 | Planned after Linux is stable |
+
+If your hardware is in the third row, `seebeck-node doctor` shows what Seebeck can read there. The [platform roadmap](docs/PLATFORM-ROADMAP.md) has the details and the plan for Windows.
+
+## Documentation
+
+| Page | What you find there |
+|---|---|
+| [Installation](docs/INSTALLATION.md) | more machines, system services, security, upgrades |
+| [Alerts](docs/ALERTS.md) | Telegram, email, all limits and their defaults |
+| [Scripts and AI agents](docs/AUTOMATION.md) | command line, exit codes, MCP, HTTP |
+| [Platform roadmap](docs/PLATFORM-ROADMAP.md) | supported systems, test status, Windows |
+| [AGENTS.md](AGENTS.md) | how the code is organised, for people and agents who change it |
+
+## The name
+
+Where two different metals meet, a difference in temperature produces a small voltage. This is the **Seebeck effect**, and thermocouples use it to measure heat. The logo shows such a joint, in copper and petrol.
 
 ## License
 
