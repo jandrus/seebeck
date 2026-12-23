@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 16 16">
+  <title>Seebeck</title>
+  <!-- Every edge lies on a whole unit, so it stays sharp at 16, 32, 48… pixels. -->
+  <path fill="#D07949" d="M1 5 5 1H15V4H5V9H10V11H1Z"/>
+  <path fill="#128397" d="M15 11 11 15H1V12H11V7H6V5H15Z"/>
+</svg>

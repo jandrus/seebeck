@@ -559,6 +559,18 @@ async fn pages_have_security_headers_and_errors_are_json() {
     assert!(answer.json()["error"]["message"].is_string());
 }
 
+#[tokio::test]
+async fn the_page_has_a_logo_and_a_tab_icon() {
+    let b = Bench::new();
+    let web = Web::new(&b);
+    let page = web.get("/").await.text;
+    assert!(page.contains(r#"<link rel="icon" type="image/svg+xml" href="/logo.svg""#));
+    assert!(page.contains(r#"<img class="logo-mark" src="/logo.svg""#));
+    let logo = web.get("/logo.svg").await;
+    assert_eq!(logo.headers[header::CONTENT_TYPE], "image/svg+xml");
+    assert!(logo.text.starts_with("<svg "));
+}
+
 // SB-04
 #[tokio::test]
 async fn health_answers_503_when_polling_has_stopped() {

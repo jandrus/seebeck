@@ -1,3 +1,5 @@
+<img src="web/public/logo.svg" width="96" height="96" alt="">
+
 # Seebeck
 
 **Agent-first, zero-Docker Linux hardware fleet monitor** written in Pure Rust.

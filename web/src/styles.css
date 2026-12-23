@@ -59,7 +59,8 @@ body {
   flex-shrink: 0;
 }
 
-.logo-mark { margin: 4px 0 12px; }
+/* The sidebar is 53px wide inside: 1px more here keeps the logo on whole pixels. */
+.logo-mark { margin: 4px 1px 12px 0; }
 #rail { display: flex; flex-direction: column; gap: 8px; flex: 1; }
 #rail .rail-btn:last-child { margin-top: auto; }
 
