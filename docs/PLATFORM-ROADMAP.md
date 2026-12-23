@@ -16,7 +16,7 @@ anyone signs in.
 
 | Operating system and architecture | Node | Central monitor | Current evidence |
 |---|---|---|---|
-| Linux x86-64 | Primary | Primary | The review's alerting and installation faults are fixed on the `linux-fixes` branch and tested on one NVIDIA machine. Package builds, AMD, multi-GPU and multi-host testing remain open. Disk monitoring was tested with ext4 and FAT on one NVMe drive. Btrfs, LVM, LUKS, RAID, SATA, SAS and USB disks, RAID cards, iSCSI, Fibre Channel, NVMe over a network, and the system service with a separate `/home` have been tested only with prepared system files or not at all. |
+| Linux x86-64 | Primary | Primary | The review's alerting and installation faults are fixed on the `linux-fixes` branch and tested on one NVIDIA machine. Package builds, AMD, multi-GPU and multi-host testing remain open. Disk monitoring was tested with ext4 and FAT on one real NVMe drive, and in a virtual machine with the installed services: a separate `/home`, Btrfs, LVM, LUKS, RAID, SATA, USB, NVMe over TCP, a pulled NVMe drive and a dead NFS server (`scripts/test-disks-vm.sh`). SAS, RAID cards, iSCSI and Fibre Channel have been tested only with prepared system files. |
 | Linux ARM64 | Primary | Primary | Release target configured. Package installation and hardware readings still need verification. |
 | Windows x86-64 | Next, after Linux stabilizes | Secondary, after the Windows node trial | Planned. No Windows build or hardware validation yet. There is no Windows machine to test on. |
 | Windows ARM64 | Future consideration | Future consideration | No commitment. |

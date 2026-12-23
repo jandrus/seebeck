@@ -43,6 +43,10 @@ cd web && npm run typecheck && npm test && npm run build
 # After adding, removing or updating a dependency
 ./scripts/third-party-notices.py
 
+# After changing how disks are found or the node's service file (needs QEMU, formats only
+# the disks of the throwaway machine it makes; about ten minutes from an empty folder)
+./scripts/test-disks-qemu.sh
+
 # Schema & agent inspection
 cargo run -p seebeck -- schema
 cargo run -p seebeck-node -- doctor --json
