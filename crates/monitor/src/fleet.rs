@@ -691,6 +691,7 @@ fn anomaly(a: &AlertEvent) -> AnomalyItem {
         kind: a.kind,
         metric: a.metric.clone(),
         device: a.device.clone(),
+        device_id: a.device_id.clone(),
         value: a.value,
         threshold: a.threshold,
         message: a.message.clone(),

@@ -84,6 +84,10 @@ pub struct AlertEvent {
     pub host: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Stays the same when names and positions change. The history takes it as `gpu_id` or
+    /// `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     pub kind: AlertConditionKind,
     pub severity: AlertSeverity,
     pub state: AlertState,

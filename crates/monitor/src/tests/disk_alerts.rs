@@ -7,6 +7,7 @@ use seebeck_protocol::{
 
 use super::disks::{drive, drives, filesystem, filesystems, with, with_drives};
 use super::*;
+use crate::fleet::ReadScope;
 
 const GIB: f64 = (1u64 << 30) as f64;
 
@@ -554,6 +555,9 @@ async fn messages_say_how_much_is_left_even_with_a_very_long_path() {
                    (threshold 94.6% full)";
     assert_eq!(b.firing()[0].message, message);
     assert!(b.deliver().await[0].contains(message));
+    // From the alert to the history of its disk.
+    let summary = b.core.fleet_summary(ReadScope::LOCAL).unwrap();
+    assert_eq!(summary.anomalies[0].device_id.as_deref(), Some("fs-/data"));
 
     let long = format!("/srv/{}/<b>end", "very-long-name/".repeat(300));
     let small = Filesystem {

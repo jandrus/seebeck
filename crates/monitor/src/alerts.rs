@@ -298,12 +298,12 @@ impl HostRun<'_> {
         if rules::error_was_checked(ctx, key) {
             return self.close(alert, AlertResolution::Recovered);
         }
-        if rules::is_forgotten_disk(self.node, key, alert.device_id.as_deref()) {
+        if rules::is_forgotten_disk(self.node, key, alert.event.device_id.as_deref()) {
             return self.close(alert, AlertResolution::DeviceRemoved);
         }
         if ctx.outcome == PollOutcome::NewSample {
             // The operator reset the baseline, so this device is gone on purpose.
-            if let Some(device) = &alert.device_id
+            if let Some(device) = &alert.event.device_id
                 && rules::disk_kind(key).is_none()
                 && !self.node.baseline_gpus.iter().any(|b| b.id == *device)
             {

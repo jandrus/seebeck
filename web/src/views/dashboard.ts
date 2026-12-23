@@ -1,12 +1,15 @@
 import { api } from "../api";
 import { chartHolder, drawChart, type ChartData } from "../charts";
+import { diskAlert, diskSources, fullest, fullness, shortened, size } from "../disks";
 import { byId, flag, html, toast, type Html } from "../dom";
 import { count, gib, isReporting, KIND_LABELS, readingAge, statusPill } from "../format";
 import type {
   AlarmPolicy,
   AlertConditionKind,
   AlertSeverity,
+  AnomalyItem,
   FleetGpuEntry,
+  HostDisks,
   HostRollup,
   ThresholdPair,
 } from "../protocol.gen";
@@ -17,9 +20,9 @@ import type { View } from "../view";
 
 // ---- Charts --------------------------------------------------------------
 
-type LevelKey = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage_pct" | "memory_usage_pct" | "gpu_vram_pct";
+type LevelKey = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage_pct" | "memory_usage_pct" | "gpu_vram_pct" | "nvme_temp";
 
-/** The rule that limits each kind of reading. */
+/** The rule that limits each kind of reading. Disk space is judged by its alerts alone. */
 const LIMITS: Partial<Record<AlertConditionKind, LevelKey>> = {
   cpu_temp: "cpu_temp",
   gpu_temp: "gpu_temp",
@@ -27,20 +30,28 @@ const LIMITS: Partial<Record<AlertConditionKind, LevelKey>> = {
   cpu_usage: "cpu_usage_pct",
   memory_usage: "memory_usage_pct",
   gpu_vram_usage: "gpu_vram_pct",
+  nvme_temp: "nvme_temp",
 };
 
-const METRICS: Record<string, { short: string; gpu: boolean; limit?: LevelKey }> = {
-  cpu_temp_c: { short: "CPU", gpu: false, limit: "cpu_temp" },
-  gpu_temp_c: { short: "GPU", gpu: true, limit: "gpu_temp" },
-  gpu_hotspot_temp_c: { short: "hotspot", gpu: true, limit: "gpu_hotspot_temp" },
-  cpu_pct: { short: "CPU", gpu: false, limit: "cpu_usage_pct" },
-  mem_pct: { short: "RAM", gpu: false, limit: "memory_usage_pct" },
-  gpu_util_pct: { short: "GPU", gpu: true },
-  gpu_vram_pct: { short: "VRAM", gpu: true, limit: "gpu_vram_pct" },
-  gpu_power_watts: { short: "GPU", gpu: true },
+const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; limit?: LevelKey }> = {
+  cpu_temp_c: { short: "CPU", of: "host", limit: "cpu_temp" },
+  gpu_temp_c: { short: "GPU", of: "gpu", limit: "gpu_temp" },
+  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", limit: "gpu_hotspot_temp" },
+  cpu_pct: { short: "CPU", of: "host", limit: "cpu_usage_pct" },
+  mem_pct: { short: "RAM", of: "host", limit: "memory_usage_pct" },
+  gpu_util_pct: { short: "GPU", of: "gpu" },
+  gpu_vram_pct: { short: "VRAM", of: "gpu", limit: "gpu_vram_pct" },
+  gpu_power_watts: { short: "GPU", of: "gpu" },
+  // Without limits: when a disk counts as full depends on its size.
+  disk_used_pct: { short: "disk", of: "disk" },
+  disk_inodes_pct: { short: "inodes", of: "disk" },
+  nvme_temp_c: { short: "NVMe", of: "disk", limit: "nvme_temp" },
 };
 
-const CHARTS: Record<string, { label: string; metrics: string[]; unit: string; range: [number, number] }> = {
+const CHARTS: Record<
+  string,
+  { label: string; metrics: string[]; unit: string; range: [number, number]; format?: ChartData["format"] }
+> = {
   temperature: { label: "CPU and GPU temperature", metrics: ["cpu_temp_c", "gpu_temp_c"], unit: "°C", range: [20, 100] },
   cpu_temp: { label: "CPU temperature", metrics: ["cpu_temp_c"], unit: "°C", range: [20, 100] },
   gpu_temp: { label: "GPU temperature", metrics: ["gpu_temp_c"], unit: "°C", range: [20, 100] },
@@ -49,6 +60,9 @@ const CHARTS: Record<string, { label: string; metrics: string[]; unit: string; r
   vram: { label: "GPU memory use", metrics: ["gpu_vram_pct"], unit: "%", range: [0, 100] },
   cpu_use: { label: "CPU use", metrics: ["cpu_pct"], unit: "%", range: [0, 100] },
   memory: { label: "Memory use", metrics: ["mem_pct"], unit: "%", range: [0, 100] },
+  disk: { label: "Disk space used", metrics: ["disk_used_pct"], unit: "%", range: [0, 100], format: fullness },
+  inodes: { label: "Disk inodes used", metrics: ["disk_inodes_pct"], unit: "%", range: [0, 100] },
+  nvme_temp: { label: "NVMe temperature", metrics: ["nvme_temp_c"], unit: "°C", range: [20, 100] },
   power: { label: "GPU power", metrics: ["gpu_power_watts"], unit: " W", range: [0, 100] },
 };
 
@@ -64,13 +78,21 @@ interface Source {
   host: string;
   metric: string;
   gpu?: number;
+  /** Id of a file system or drive. */
+  disk?: string;
 }
 
-function sources(metrics: string[], gpus: FleetGpuEntry[], hosts: HostRollup[]): Source[] {
+function sources(
+  metrics: string[],
+  gpus: FleetGpuEntry[],
+  disks: HostDisks[],
+  hosts: HostRollup[]
+): Source[] {
   return hosts.flatMap(({ host }) =>
     metrics.flatMap((metric): Source[] => {
-      const { short, gpu } = METRICS[metric];
-      if (!gpu) return [{ key: `${host}/${metric}`, label: `${host} ${short}`, host, metric }];
+      const { short, of } = METRICS[metric];
+      if (of === "disk") return diskSources(disks.filter((d) => d.host === host), metric);
+      if (of === "host") return [{ key: `${host}/${metric}`, label: `${host} ${short}`, host, metric }];
       return gpus
         .filter((g) => g.host === host)
         .map(({ index }) => ({
@@ -103,9 +125,9 @@ function limits(metrics: string[]): ChartData["limits"] {
 async function loadChart(slot: (typeof slots)[number]): Promise<void> {
   const { summary } = state;
   if (!summary) return;
-  const { metrics, unit, range } = CHARTS[slot.chosen];
-  const all = sources(metrics, state.gpus, summary.hosts);
-  const wanted = sources(metrics, visibleGpus(), visibleHosts());
+  const { metrics, unit, range, format } = CHARTS[slot.chosen];
+  const all = sources(metrics, state.gpus, state.disks, summary.hosts);
+  const wanted = sources(metrics, visibleGpus(), state.disks, visibleHosts());
   const windowSec = windowSeconds(state.window);
   const what = JSON.stringify([slot.chosen, state.window, wanted.map((s) => s.key), limits(metrics)]);
   // A new point appears once per bucket, so asking more often shows nothing new.
@@ -114,7 +136,7 @@ async function loadChart(slot: (typeof slots)[number]): Promise<void> {
 
   const results = await Promise.allSettled(
     wanted.map(async (s): Promise<Series> => {
-      const h = await api.history(s.host, s.metric, state.window, POINTS, s.gpu);
+      const h = await api.history(s.host, s.metric, state.window, POINTS, s);
       return { key: s.key, label: s.label, bucketSec: h.bucket_sec, points: h.points };
     })
   );
@@ -123,6 +145,7 @@ async function loadChart(slot: (typeof slots)[number]): Promise<void> {
     series: results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
     unit,
     range,
+    format,
     limits: limits(metrics),
     windowSec,
     end: new Date(summary.generated_at),
@@ -147,6 +170,10 @@ function visibleGpus(): FleetGpuEntry[] {
   );
 }
 
+function visibleDisks(): HostDisks[] {
+  return state.disks.filter((d) => state.host === null || d.host === state.host);
+}
+
 /** The limits a host really has. Null for accounts that may not see them. */
 function policyOf(host: string | null): AlarmPolicy | null {
   const own = state.settings.host_overrides?.find((o) => o.host === host);
@@ -158,11 +185,11 @@ function severity(
   host: string,
   kind: AlertConditionKind,
   value?: number | null,
-  device?: string
+  device?: string | { id: string }
 ): AlertSeverity | null {
-  const alert = state.summary?.anomalies.find(
-    (a) => a.host === host && a.kind === kind && (device === undefined || a.device === device)
-  );
+  const isIt = (a: AnomalyItem) =>
+    device === undefined || (typeof device === "string" ? a.device === device : a.device_id === device.id);
+  const alert = state.summary?.anomalies.find((a) => a.host === host && a.kind === kind && isIt(a));
   if (alert) return alert.severity;
   const rule = LIMITS[kind];
   const pair = rule && policyOf(host)?.[rule];
@@ -181,14 +208,14 @@ function temperature(value: number | null | undefined, level: AlertSeverity | nu
 function gauge(
   value: number | null | undefined,
   level: AlertSeverity | null,
-  kind: "cpu" | "ram" | "vram",
+  kind: "cpu" | "ram" | "vram" | "disk",
   detail?: string
 ): Html {
   if (value == null) return html`<span class="note">—</span>`;
   const width = Math.min(100, Math.max(0, value));
   return html`<div class="gauge">
     <div class="gauge-track"><div class="gauge-fill fill-${level ?? kind}" style="width:${width}%"></div></div>
-    <span class="gauge-val">${level && "▲ "}${value.toFixed(0)}%</span>
+    <span class="gauge-val">${level && "▲ "}${kind === "disk" ? fullness(value) : `${value.toFixed(0)}%`}</span>
     ${detail && html`<span class="gauge-sub">${detail}</span>`}
   </div>`;
 }
@@ -250,6 +277,7 @@ function kpis(): Html {
   const gpu = state.gpus
     .filter((g) => live.has(g.host) && g.temp_c != null)
     .sort((a, b) => b.temp_c! - a.temp_c!)[0];
+  const disk = fullest(state.disks.filter((d) => live.has(d.host)), summary.anomalies);
   const cpuLevel = cpu && severity(cpu.host, "cpu_temp", cpu.cpu_temp_c);
   const gpuLevel = gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpuName(gpu));
 
@@ -281,6 +309,12 @@ function kpis(): Html {
       gpuLevel,
       gpu ? `${gpu.temp_c!.toFixed(1)} °C` : "—",
       gpu ? `${gpu.host} · ${gpuName(gpu)}` : "No current reading"
+    )}
+    ${card(
+      "Fullest disk",
+      disk?.level,
+      disk ? fullness(disk.disk.used_pct!) : "—",
+      disk ? `${disk.host} · ${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : "No current reading"
     )}
     ${card(
       "Active alarms",
@@ -355,6 +389,70 @@ function gpuTable(): Html {
   </table>`;
 }
 
+/** Names hosts whose disks are not all known, so that a short list is not taken for good news. */
+function unknownDisks(part: "filesystems" | "nvme"): Html | false {
+  const reporting = visibleDisks().filter((d) => isReporting(d.status));
+  const names = (hosts: HostDisks[]) => hosts.map((d) => d.host).join(", ");
+  const silent = reporting.filter((d) => !d[part]);
+  const partial = reporting.filter((d) => d[part]?.complete === false);
+  if (silent.length + partial.length === 0) return false;
+  return html`<p class="note table-note">
+    ${silent.length > 0 && html`Not reported by ${names(silent)}. The node there may need an update. `}
+    ${partial.length > 0 && html`Not everything could be read on ${names(partial)}.`}
+  </p>`;
+}
+
+const rowHost = (d: HostDisks) => html`<td>${d.host} ${!isReporting(d.status) && statusPill(d.status)}</td>`;
+
+function diskTable(): Html {
+  const alerts = state.summary?.anomalies ?? [];
+  const rows = visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f })));
+  if (rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
+  return html`<table>
+    <thead><tr><th>Host</th><th>Disk</th><th>Used</th><th>Free</th><th>Inodes</th><th>Type</th></tr></thead>
+    <tbody>
+      ${rows.map(({ d, f }) => {
+        const space = diskAlert(alerts, d.host, "disk_space", f.id);
+        const inodes = diskAlert(alerts, d.host, "disk_inodes", f.id);
+        return html`<tr class="${space === "critical" && "row-crit"} ${!isReporting(d.status) && "old"}">
+          ${rowHost(d)}
+          <td class="path" title="${f.path}">${shortened(f.path)}</td>
+          <td>${gauge(f.used_pct, space, "disk")}</td>
+          <td>${f.free_bytes != null && f.total_bytes != null
+            ? html`${size(f.free_bytes)} <span class="note">of ${size(f.total_bytes)}</span>`
+            : "—"}</td>
+          <td>${f.inodes_used_pct == null
+            ? html`<span class="note">—</span>`
+            : html`<span class="pill ${inodes ? PILL[inodes] : "plain"}">${inodes && "▲ "}${f.inodes_used_pct.toFixed(0)}%</span>`}</td>
+          <td>${f.fs_type}
+            ${f.read_only && html`<span class="pill muted">Read-only</span>`}
+            ${f.removable && html`<span class="pill muted">Removable</span>`}</td>
+        </tr>`;
+      })}
+    </tbody>
+  </table>${unknownDisks("filesystems")}`;
+}
+
+function driveTable(): Html {
+  const rows = visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n })));
+  if (rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
+  return html`<table>
+    <thead><tr><th>Host</th><th>Drive</th><th>Temperature</th><th>Critical for the drive</th><th>Model</th></tr></thead>
+    <tbody>
+      ${rows.map(({ d, n }) => {
+        const level = severity(d.host, "nvme_temp", n.temp_c, n);
+        return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"}">
+          ${rowHost(d)}
+          <td>${n.name}</td>
+          <td>${temperature(n.temp_c, level)}</td>
+          <td>${n.crit_c != null ? `${n.crit_c.toFixed(0)} °C` : html`<span class="note">not stated</span>`}</td>
+          <td>${n.model}</td>
+        </tr>`;
+      })}
+    </tbody>
+  </table>${unknownDisks("nvme")}`;
+}
+
 function alarmList(): Html {
   const summary = state.summary;
   if (!summary) return html``;
@@ -409,6 +507,14 @@ export const dashboard: View = {
         <div class="panel-header"><h2 class="panel-title">GPUs</h2></div>
         <div class="table-wrap" data-live="gpus"></div>
       </section>
+      <section class="panel">
+        <div class="panel-header"><h2 class="panel-title">Disks</h2></div>
+        <div class="table-wrap" data-live="disks"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-header"><h2 class="panel-title">NVMe drives</h2></div>
+        <div class="table-wrap" data-live="drives"></div>
+      </section>
       <section class="bottom-grid">
         ${slots.map(chartPanel)}
         <div class="panel">
@@ -418,7 +524,15 @@ export const dashboard: View = {
         </div>
       </section>
     </div>`,
-  live: { filters, kpis, hosts: hostTable, gpus: gpuTable, alarms: alarmList },
+  live: {
+    filters,
+    kpis,
+    hosts: hostTable,
+    gpus: gpuTable,
+    disks: diskTable,
+    drives: driveTable,
+    alarms: alarmList,
+  },
   load: async () => {
     await Promise.all(slots.map(loadChart));
   },

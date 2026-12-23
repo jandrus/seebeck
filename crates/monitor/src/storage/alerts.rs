@@ -14,8 +14,6 @@ use super::{Result, Storage, StorageError, db_time, name_of, opt_dt, parse_dt};
 pub struct FiringAlert {
     pub event: AlertEvent,
     pub node_id: i64,
-    /// The GPU this incident belongs to.
-    pub device_id: Option<String>,
     pub announced: Announcements,
 }
 
@@ -98,19 +96,18 @@ pub struct QueueState {
 
 const EVENT_COLUMNS: &str = "a.id, a.fingerprint, n.name, a.device, a.kind, a.severity, a.state,
     a.metric, a.value, a.threshold, a.message, a.started_at, a.last_seen_at, a.resolved_at,
-    a.resolution, a.no_data, a.silenced";
+    a.resolution, a.no_data, a.silenced, a.device_id";
 const FROM_ALERTS: &str = "FROM alerts a JOIN nodes n ON n.id = a.node_id";
 
 pub fn firing(conn: &Connection) -> Result<Vec<FiringAlert>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {EVENT_COLUMNS}, a.node_id, a.device_id
+        "SELECT {EVENT_COLUMNS}, a.node_id
          {FROM_ALERTS} WHERE a.state = 'firing' ORDER BY a.id"
     ))?;
     let rows = stmt.query_map([], |r| {
         Ok(FiringAlert {
             event: map_event(r)?,
-            node_id: r.get(17)?,
-            device_id: r.get(18)?,
+            node_id: r.get(18)?,
             announced: Announcements::new(),
         })
     })?;
@@ -584,5 +581,6 @@ fn map_event(r: &Row<'_>) -> rusqlite::Result<AlertEvent> {
             .and_then(|s| parse_name(&s).ok()),
         no_data: r.get(15)?,
         silenced: r.get(16)?,
+        device_id: r.get(17)?,
     })
 }

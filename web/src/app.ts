@@ -145,9 +145,10 @@ async function load(): Promise<void> {
   try {
     state.auth = await api.authStatus();
     const view = mayView();
-    [state.summary, state.gpus, state.silences, state.settings] = await Promise.all([
+    [state.summary, state.gpus, state.disks, state.silences, state.settings] = await Promise.all([
       view ? api.summary() : null,
       view ? api.gpus() : [],
+      view ? api.disks() : [],
       view ? api.silences() : [],
       state.auth.authenticated ? api.settings() : {},
     ]);

@@ -82,6 +82,9 @@ export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | 
 
 export interface AlertEvent {
   device?: string | null;
+  /** Stays the same when names and positions change. The history takes it as `gpu_id` or
+   * `disk`. */
+  device_id?: string | null;
   fingerprint: string;
   host: string;
   id: number;
@@ -115,6 +118,9 @@ export type AlertState = "firing" | "resolved";
 
 export interface AnomalyItem {
   device?: string | null;
+  /** Stays the same when names and positions change. The history takes it as `gpu_id` or
+   * `disk`. */
+  device_id?: string | null;
   host: string;
   kind: AlertConditionKind;
   message: string;

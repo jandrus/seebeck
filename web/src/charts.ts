@@ -6,6 +6,8 @@ export interface ChartData {
   allKeys: string[];
   series: Series[];
   unit: string;
+  /** How to write a value with its unit, if not as a whole number. */
+  format?: (value: number) => string;
   range: [low: number, high: number];
   limits: { label: string; value: number }[];
   windowSec: number;
@@ -107,6 +109,7 @@ function draw(el: HTMLElement, data: ChartData): void {
     })
   );
 
+  const text = data.format ?? ((value: number) => `${value.toFixed(0)}${data.unit}`);
   const named = withData.filter((s) => slots.get(s.key) !== null);
   const rest = withData.length - named.length;
   show(
@@ -126,8 +129,8 @@ function draw(el: HTMLElement, data: ChartData): void {
               const highest = Math.max(...s.points.map((p) => p.max));
               return html`<tr>
                 <td><span class="line-key" style="background:${color(slots.get(s.key))}"></span>${s.label}</td>
-                <td>${latest.value.toFixed(0)}${data.unit}</td>
-                <td>${highest.toFixed(0)}${data.unit}</td>
+                <td>${text(latest.value)}</td>
+                <td>${text(highest)}</td>
               </tr>`;
             })}
           </tbody>

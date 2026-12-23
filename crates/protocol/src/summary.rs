@@ -82,6 +82,10 @@ pub struct AnomalyItem {
     pub metric: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Stays the same when names and positions change. The history takes it as `gpu_id` or
+    /// `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

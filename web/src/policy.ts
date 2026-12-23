@@ -24,7 +24,7 @@ export const LEVEL_RULES: {
     key: "disk_used_pct",
     title: "Disk space",
     unit: "% full",
-    note: "A level is reached only when no more than so much is free as well. 0 for both sizes turns that off.",
+    note: "But only when no more than this is free as well. 0 for both leaves that out.",
     fields: [
       { key: "disk_free_warn_gib", label: "Warning (GiB free)" },
       { key: "disk_free_crit_gib", label: "Critical (GiB free)" },

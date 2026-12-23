@@ -76,13 +76,15 @@ function alarmsForm(): Html {
         const pair = policy[key];
         return html`<div class="card-box">
           <h4><span>${title}</span>${toggle(`${key}.enabled`, pair.enabled)}</h4>
-          ${note && html`<p class="panel-sub">${note}</p>`}
           <div class="inline-row">
             ${input(`${key}.warn`, `Warning (${unit})`, pair.warn, true)}
             ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
-            ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
             ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
           </div>
+          ${note && html`<p class="panel-sub">${note}</p>`}
+          ${fields.length > 0 && html`<div class="inline-row">
+            ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
+          </div>`}
         </div>`;
       })}
       ${OTHER_RULES.map(
@@ -411,7 +413,7 @@ export const settings: View = {
       const node = nodeOf(el);
       const ok = await confirmDialog(
         `Accept the hardware ${node.name} has now?`,
-        "GPUs and sensors that are missing now will no longer be reported as missing.",
+        "Hardware and disks that are missing now will no longer be reported as missing.",
         "Accept"
       );
       if (!ok) return;
