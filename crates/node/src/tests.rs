@@ -1,3 +1,5 @@
+mod disks;
+
 use super::*;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -7,6 +9,7 @@ use collector::pci_ids::PciIdDb;
 use collector::procfs::ProcfsReader;
 use collector::{GpuSample, GpuSource, HostSample, HostSource, LinuxHost};
 use config::NodeConfig;
+use disks::no_disks;
 use sampler::Sampler;
 use seebeck_protocol::{
     CpuMetrics, CpuVendor, GpuMetrics, GpuPowerState, GpuVendor, MemoryMetrics, NodeHealth,
@@ -151,6 +154,7 @@ fn collects_mixed_nvidia_and_amd_with_intel_and_amd_hwmon_fixtures() {
             })),
             Arc::new(AmdDrmReader::new(sys, PciIdDb::default())),
         ],
+        no_disks(),
         None,
     );
 
@@ -393,6 +397,7 @@ fn a_hung_gpu_driver_blocks_only_itself_and_is_reported() {
             calls: gpu_calls.clone(),
             release: std::sync::Mutex::new(blocked),
         })],
+        no_disks(),
         None,
     ));
     let sampler = Sampler::start(collector, Duration::from_millis(10));
@@ -440,7 +445,7 @@ impl HostSource for HangingHost {
 fn a_host_read_that_never_returns_is_noticed_without_a_first_sample() {
     let (release, blocked) = mpsc::channel();
     let host = Arc::new(HangingHost(std::sync::Mutex::new(blocked)));
-    let collector = Arc::new(TelemetryCollector::new(host, vec![], None));
+    let collector = Arc::new(TelemetryCollector::new(host, vec![], no_disks(), None));
     let sampler = Sampler::start(collector, Duration::from_secs(5));
     let now = Instant::now();
     assert_eq!(sampler.health(now).status, "starting");

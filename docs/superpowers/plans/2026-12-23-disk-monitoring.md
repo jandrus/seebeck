@@ -41,7 +41,7 @@ All four checks use text from the kernel (`/proc/self/mountinfo`, `/sys`) and li
 
    Check each driver name against the kernel source when writing the list. Nobody here has that hardware.
 
-   **Btrfs** has no device number of its own in the mount table. The mount's source names one present member. Turn it into the kernel's name with `/sys` alone (`/dev/mapper/root` is the `dm-<N>` whose `dm/name` says `root`), then find the `/sys/fs/btrfs/<uuid>/devices/` that has it, and check every member. No file in `/dev` is looked up for this.
+   **Btrfs** has no device number of its own in the mount table. The mount's source names one present member. Turn it into the kernel's name with `/sys` alone (`/dev/mapper/root` is the `dm-<N>` whose `dm/name` says `root`), then find the `/sys/fs/btrfs/<uuid>/devices/` that has it, and check every member. No file in `/dev` is opened for this, only links are read.
 3. **The way there.** Walk from `/` to the mount point, one folder at a time. At every folder, step into the mount that lies there now, and again if another lies on top. The walk must end at the mount being checked. Every mount passed must be kept in memory (`tmpfs`, `devtmpfs`, `ramfs`) or pass checks 1 and 2 itself. `/` may also be `zfs`, `bcachefs` or `overlay`, because the node itself runs from it.
 
    Following the parent numbers in the table is not enough. Tried here: a disk at `srv/data`, then a share mounted over `srv`. The disk stays in the table, the share is not among its parents, and opening the path lands on the share.

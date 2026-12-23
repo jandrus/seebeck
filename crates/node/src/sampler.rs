@@ -1,11 +1,13 @@
 use jiff::Timestamp;
-use seebeck_protocol::{MemoryMetrics, NodeHealth, NodeSnapshot, SensorError};
+use seebeck_protocol::{MemoryMetrics, NodeHealth, NodeSnapshot};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::error;
 
-use crate::collector::{GpuSample, HostSample, TelemetryCollector, assemble};
+use crate::collector::{
+    DiskScans, GpuSample, HostSample, STALLED, TelemetryCollector, assemble, stalled,
+};
 
 /// Reads each sensor source on its own thread and combines the latest samples.
 ///
@@ -130,6 +132,7 @@ impl Sampler {
         Some(assemble(
             host,
             gpus,
+            DiskScans::default(),
             collected_at,
             Some(self.interval.as_secs()),
         ))
@@ -186,17 +189,6 @@ fn spawn(name: &str, interval: Duration, mut read: impl FnMut() + Send + 'static
         .expect("failed to start a sampling thread");
 }
 
-const STALLED: &str = "collector_stalled";
-
-fn stalled(component: &str) -> SensorError {
-    SensorError {
-        component: component.into(),
-        code: STALLED.into(),
-        device: None,
-        message: format!("Reading {component} sensors has stopped responding"),
-    }
-}
-
 /// The machine is still known, but nothing measured.
 fn stalled_host(mut host: HostSample) -> HostSample {
     host.cpu.usage_pct = None;
@@ -209,7 +201,7 @@ fn stalled_host(mut host: HostSample) -> HostSample {
         available_bytes: 0,
         usage_pct: 0.0,
     };
-    host.errors = vec![stalled("host")];
+    host.errors = vec![stalled("host", None)];
     host
 }
 
@@ -221,7 +213,7 @@ fn stalled_gpus(name: &str, last: Option<GpuSample>) -> GpuSample {
             .into_iter()
             .map(|g| g.without_readings())
             .collect(),
-        errors: vec![stalled(name)],
+        errors: vec![stalled(name, None)],
         unsupported: last.unsupported,
     }
 }

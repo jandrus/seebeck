@@ -166,7 +166,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
         }
         Command::Snapshot { hostname } => {
             let collector = TelemetryCollector::system(hostname);
-            let _ = collector.collect();
+            let _ = collector.read_host();
             tokio::time::sleep(Duration::from_millis(150)).await;
             let snap = collector.collect();
             if cli.json {
@@ -251,12 +251,27 @@ fn print_snapshot_human(snap: &NodeSnapshot) {
             );
         }
     }
+    for f in snap.filesystems.iter().flat_map(|s| &s.items) {
+        let used = match (f.used_pct, f.free_bytes, f.total_bytes) {
+            (Some(pct), Some(free), Some(total)) => format!(
+                "{pct:.1}% used, {:.1} of {:.1} GiB free",
+                gib(free),
+                gib(total)
+            ),
+            _ => "n/a".into(),
+        };
+        println!("Disk {}: {used}", f.path);
+    }
     if !snap.sensor_errors.is_empty() {
         println!("Sensor Errors ({}):", snap.sensor_errors.len());
         for err in &snap.sensor_errors {
             println!("  - [{}] {}: {}", err.component, err.code, err.message);
         }
     }
+}
+
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / 1_073_741_824.0
 }
 
 /// Completes on Ctrl-C or on SIGTERM, which systemd sends to stop a service.
