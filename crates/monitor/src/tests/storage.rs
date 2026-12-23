@@ -78,6 +78,35 @@ fn a_backup_that_was_interrupted_is_made_again() {
     assert_eq!(nodes, 2);
 }
 
+#[test]
+fn a_version_3_database_keeps_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monitor.db");
+    let v3 = include_str!("fixtures/v3.sql");
+    Connection::open(&path).unwrap().execute_batch(v3).unwrap();
+    let storage = Storage::open(&path).unwrap();
+    let count = |table: &str| -> u32 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        Connection::open(&path)
+            .unwrap()
+            .query_row(&sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    for (table, rows) in [
+        ("nodes", 1),
+        ("node_overrides", 1),
+        ("host_samples", 1),
+        ("gpu_samples", 1),
+        ("alerts", 2),
+        ("silences", 1),
+        ("announcements", 3),
+        ("notifications", 3),
+    ] {
+        assert_eq!(count(table), rows, "{table}");
+    }
+    assert_eq!(storage.list_nodes().unwrap()[0].config.name, "rig-01");
+}
+
 /// The same, after `change`.
 fn changed_v1_database(change: &str) -> (tempfile::TempDir, PathBuf) {
     let (dir, path) = v1_database();

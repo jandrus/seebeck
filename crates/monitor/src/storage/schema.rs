@@ -208,12 +208,15 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     conn.execute_batch("PRAGMA foreign_keys = OFF")?;
     let tx = conn.transaction()?;
     tx.execute_batch(UNCHANGED)?;
+    // Each step runs only on a database that is older than it.
     match version {
         0 => tx.execute_batch(V2_TABLES)?,
         1 => upgrade_v1(&tx)?,
         _ => {}
     }
-    tx.execute_batch(V3_CHANGES)?;
+    if version < 3 {
+        tx.execute_batch(V3_CHANGES)?;
+    }
     let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)
     })?;
