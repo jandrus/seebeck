@@ -3,10 +3,11 @@
 
 use jiff::Timestamp;
 use seebeck_protocol::{
-    AlarmPolicy, AlertConditionKind as Kind, AlertSeverity, GpuMetrics, GpuPowerState,
-    NodeSnapshot, SensorError, ThresholdPair,
+    AlarmPolicy, AlertConditionKind as Kind, AlertSeverity, Filesystem, FilesystemScan, GpuMetrics,
+    GpuPowerState, NodeSnapshot, NvmeScan, SensorError, ThresholdPair,
 };
 
+use crate::storage::disks::{DiskKind, KnownDisk, NewScans, is_lasting};
 use crate::storage::nodes::{NodeRuntime, gpu_id};
 
 /// What the last poll of a host brought.
@@ -43,7 +44,8 @@ pub enum Check {
         warn: f64,
         crit: f64,
         /// How far the value must fall below a level it reached before leaving it.
-        margin: f64,
+        warn_margin: f64,
+        crit_margin: f64,
         /// Text before the reading, e.g. "CPU temperature on rig-01".
         subject: String,
         unit: &'static str,
@@ -62,6 +64,7 @@ pub struct HostContext<'a> {
     pub node: &'a NodeRuntime,
     pub policy: &'a AlarmPolicy,
     pub outcome: PollOutcome,
+    pub new_scans: NewScans,
     /// How often this host is polled.
     pub poll_interval_sec: u64,
     pub now: Timestamp,
@@ -91,6 +94,44 @@ pub fn stale_limit_sec(node: &NodeRuntime, policy: &AlarmPolicy, poll_interval_s
         .max(poll_interval_sec.saturating_mul(3))
 }
 
+/// The disks that a condition is about: `fs:…`, `nvme:…`, and the errors of reading them.
+pub fn disk_kind(key: &str) -> Option<DiskKind> {
+    let key = key.strip_prefix(SENSOR_ERROR_KEY).unwrap_or(key);
+    match key.split(':').next() {
+        Some("fs" | FILESYSTEMS) => Some(DiskKind::Filesystem),
+        Some(NVME) => Some(DiskKind::Nvme),
+        _ => None,
+    }
+}
+
+/// The longest time between two readings of one condition that still shows what happened
+/// in between. Disks are read less often than the rest.
+pub fn longest_gap_sec(ctx: &HostContext<'_>, key: &str) -> u64 {
+    let snap = ctx.node.latest_snapshot.as_ref();
+    let interval = snap.and_then(|s| match disk_kind(key)? {
+        DiskKind::Filesystem => s.filesystems.as_ref().map(|scan| scan.interval_sec),
+        DiskKind::Nvme => s.nvme.as_ref().map(|scan| scan.interval_sec),
+    });
+    stale_limit_sec(ctx.node, ctx.policy, ctx.poll_interval_sec)
+        .max(interval.unwrap_or(0).saturating_mul(3))
+}
+
+/// Whether `key` is a sensor error that this cycle would have shown again. If it did not,
+/// the error is over.
+pub fn error_was_checked(ctx: &HostContext<'_>, key: &str) -> bool {
+    key.starts_with(SENSOR_ERROR_KEY)
+        && match disk_kind(key) {
+            Some(kind) => ctx.new_scans.of(kind),
+            None => ctx.outcome == PollOutcome::NewSample,
+        }
+}
+
+/// Whether the operator, or a new disk in its place, has made the host forget this disk.
+pub fn is_forgotten_disk(node: &NodeRuntime, key: &str, device_id: Option<&str>) -> bool {
+    disk_kind(key).is_some()
+        && device_id.is_some_and(|id| !node.disks.iter().any(|d| d.remembered && d.id == id))
+}
+
 /// Whether the policy checks conditions of this kind at all.
 pub fn is_enabled(kind: Kind, p: &AlarmPolicy) -> bool {
     match kind {
@@ -102,6 +143,10 @@ pub fn is_enabled(kind: Kind, p: &AlarmPolicy) -> bool {
         Kind::GpuUsageHigh => p.gpu_usage_high_pct.enabled,
         Kind::GpuUsageIdle => p.gpu_usage_idle_enabled,
         Kind::GpuVramUsage => p.gpu_vram_pct.enabled,
+        Kind::DiskSpace => p.disk_used_pct.enabled,
+        Kind::DiskInodes => p.disk_inodes_pct.enabled,
+        Kind::DiskNotMounted => p.disk_not_mounted_enabled,
+        Kind::NvmeTemp => p.nvme_temp.enabled,
         Kind::HostOffline => p.offline_enabled,
         Kind::SensorError => p.sensor_error_enabled,
         Kind::HardwareDropped => p.hardware_drop_enabled,
@@ -133,9 +178,21 @@ pub fn evaluate(ctx: &HostContext<'_>) -> Vec<Finding> {
                 for gpu in &snap.gpus {
                     check_gpu(ctx, gpu, &mut out);
                 }
-                check_sensors(ctx, snap, &mut out);
                 check_inventory(ctx, snap, &mut out);
             }
+        }
+    }
+    if let Some(snap) = &ctx.node.latest_snapshot {
+        check_sensors(ctx, snap, &mut out);
+        if let Some(scan) = snap
+            .filesystems
+            .as_ref()
+            .filter(|_| ctx.new_scans.filesystems)
+        {
+            check_filesystems(ctx, scan, &mut out);
+        }
+        if let Some(scan) = snap.nvme.as_ref().filter(|_| ctx.new_scans.nvme) {
+            check_drives(ctx, scan, &mut out);
         }
     }
     out.retain(|f| is_enabled(f.kind, ctx.policy));
@@ -183,7 +240,7 @@ impl Finding {
         self
     }
 
-    fn on_gpu(mut self, label: &str, id: &str) -> Self {
+    fn on_device(mut self, label: &str, id: &str) -> Self {
         self.device = Some(label.into());
         self.device_id = Some(id.into());
         self
@@ -296,7 +353,7 @@ struct Level<'a> {
     kind: Kind,
     metric: String,
     pair: &'a ThresholdPair,
-    margin: f64,
+    margins: (f64, f64),
     subject: String,
     unit: &'static str,
 }
@@ -314,7 +371,8 @@ impl Level<'_> {
                 value,
                 warn: self.pair.warn,
                 crit: self.pair.crit,
-                margin: self.margin,
+                warn_margin: self.margins.0,
+                crit_margin: self.margins.1,
                 subject: self.subject,
                 unit: self.unit,
             },
@@ -332,7 +390,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::CpuTemp,
                 metric: "cpu.temp_c".into(),
                 pair: &p.cpu_temp,
-                margin: p.hysteresis_c,
+                margins: (p.hysteresis_c, p.hysteresis_c),
                 subject: format!("CPU temperature on {host} ({cpu})"),
                 unit: "°C",
             }
@@ -347,7 +405,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::CpuUsage,
                 metric: "cpu.usage_pct".into(),
                 pair: &p.cpu_usage_pct,
-                margin: p.hysteresis_pct,
+                margins: (p.hysteresis_pct, p.hysteresis_pct),
                 subject: format!("CPU utilization on {host}"),
                 unit: "%",
             }
@@ -363,7 +421,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::MemoryUsage,
                 metric: "memory.usage_pct".into(),
                 pair: &p.memory_usage_pct,
-                margin: p.hysteresis_pct,
+                margins: (p.hysteresis_pct, p.hysteresis_pct),
                 subject: format!("Memory utilization on {host}"),
                 unit: "%",
             }
@@ -430,12 +488,12 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
                 kind,
                 metric: format!("gpu.{}.{field}", gpu.index),
                 pair,
-                margin,
+                margins: (margin, margin),
                 subject: format!("{label} on {host} {noun}"),
                 unit,
             }
             .finding(value)
-            .on_gpu(&label, &id),
+            .on_device(&label, &id),
         );
     }
 
@@ -458,7 +516,7 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
             idle,
         )
         .measured(gpu.util_pct.unwrap_or(0.0), below)
-        .on_gpu(&label, &id),
+        .on_device(&label, &id),
     );
 }
 
@@ -466,6 +524,15 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
 /// lists the error.
 pub const SENSOR_ERROR_KEY: &str = "sensor_error:";
 
+/// Error code of a source that no longer answers. The node finds that out by itself at any
+/// time, so it does not wait for another look at the disks.
+const STALLED: &str = "collector_stalled";
+
+/// Components whose errors belong to a look at the disks.
+const FILESYSTEMS: &str = "filesystems";
+const NVME: &str = "nvme";
+
+/// The errors that this cycle has fresh evidence for.
 fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>) {
     let host = &ctx.node.config.name;
     // One device may fail in several ways with the same code. That is one problem.
@@ -476,7 +543,15 @@ fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Findi
             continue;
         }
         let device = err.device.as_ref().unwrap_or(&err.component);
-        let key = format!("{SENSOR_ERROR_KEY}{}:{device}", err.code);
+        let of_disks = matches!(&*err.component, FILESYSTEMS | NVME) && err.code != STALLED;
+        let source = match of_disks {
+            true => format!("{}:", err.component),
+            false => String::new(),
+        };
+        let key = format!("{SENSOR_ERROR_KEY}{source}{}:{device}", err.code);
+        if !error_was_checked(ctx, &key) {
+            continue;
+        }
         match errors.iter_mut().find(|(k, _, _)| *k == key) {
             Some((_, _, messages)) if messages.contains(&err.message) => {}
             Some((_, _, messages)) => *messages = format!("{messages}; {}", err.message),
@@ -534,7 +609,7 @@ fn check_inventory(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Fin
     let host_stalled = snap
         .sensor_errors
         .iter()
-        .any(|e| e.component == "host" && e.code == "collector_stalled");
+        .any(|e| e.component == "host" && e.code == STALLED);
     if ctx.node.baseline_has_cpu_temp && !host_stalled {
         out.push(
             condition(
@@ -553,4 +628,178 @@ fn check_inventory(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Fin
             .on(&snap.cpu.model),
         );
     }
+}
+
+/// The disks of a kind that this host should have.
+fn remembered(node: &NodeRuntime, kind: DiskKind) -> impl Iterator<Item = &KnownDisk> {
+    let disks = node.disks.iter();
+    disks.filter(move |d| d.remembered && d.kind == kind)
+}
+
+fn check_filesystems(ctx: &HostContext<'_>, scan: &FilesystemScan, out: &mut Vec<Finding>) {
+    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    for known in remembered(ctx.node, DiskKind::Filesystem) {
+        let label = shortened(&known.name);
+        let listed = scan.items.iter().find(|f| f.id == known.id);
+        if let Some(f) = listed {
+            out.extend(check_space(ctx, &label, f));
+            out.extend(f.inodes_used_pct.map(|used| {
+                let pair = &p.disk_inodes_pct;
+                Level {
+                    key: format!("fs:{}:inodes", f.id),
+                    kind: Kind::DiskInodes,
+                    metric: "disk.inodes_used_pct".into(),
+                    pair,
+                    margins: (
+                        pct_margin(p.hysteresis_pct, pair.warn),
+                        pct_margin(p.hysteresis_pct, pair.crit),
+                    ),
+                    subject: format!("Inode use of disk {label} on {host}"),
+                    unit: "%",
+                }
+                .finding(used)
+                .on_device(&label, &f.id)
+            }));
+        }
+        // Something at its place that may be there only for now, such as a USB stick, hides
+        // whether it is really gone.
+        let hidden = || {
+            let mut others = scan.items.iter().filter(|f| !is_lasting(f));
+            others.any(|f| Some(&f.path_key) == known.path_key.as_ref())
+        };
+        // Only a complete list shows that something is not there.
+        if listed.is_some() || (scan.complete && !hidden()) {
+            out.push(
+                condition(
+                    format!("fs:{}:mounted", known.id),
+                    Kind::DiskNotMounted,
+                    "disk.mounted",
+                    AlertSeverity::Warning,
+                    120,
+                    listed.is_none().then(|| {
+                        format!(
+                            "Disk {label} on {host} is not mounted. If it was removed on purpose, \
+                             reset the host's hardware baseline"
+                        )
+                    }),
+                )
+                .on_device(&label, &known.id),
+            );
+        }
+    }
+}
+
+fn check_space(ctx: &HostContext<'_>, label: &str, f: &Filesystem) -> Option<Finding> {
+    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    let (used_pct, used, free) = (f.used_pct?, f.used_bytes?, f.free_bytes?);
+    let usable = used.saturating_add(free);
+    let level = |pct, free_gib| effective_pct(pct, free_gib, usable);
+    let pair = ThresholdPair {
+        warn: level(p.disk_used_pct.warn, p.disk_free_warn_gib),
+        crit: level(p.disk_used_pct.crit, p.disk_free_crit_gib),
+        ..p.disk_used_pct
+    };
+    let total = f.total_bytes.unwrap_or(usable);
+    let finding = Level {
+        key: format!("fs:{}:space", f.id),
+        kind: Kind::DiskSpace,
+        metric: "disk.used_pct".into(),
+        pair: &pair,
+        margins: (
+            pct_margin(p.hysteresis_pct, pair.warn),
+            pct_margin(p.hysteresis_pct, pair.crit),
+        ),
+        subject: format!(
+            "Disk {label} on {host} has {} free of {} and",
+            size(free),
+            size(total)
+        ),
+        unit: "% full",
+    }
+    .finding(used_pct);
+    Some(finding.on_device(label, &f.id))
+}
+
+fn check_drives(ctx: &HostContext<'_>, scan: &NvmeScan, out: &mut Vec<Finding>) {
+    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    for known in remembered(ctx.node, DiskKind::Nvme) {
+        let label = format!("{} ({})", known.name, known.detail);
+        let listed = scan.items.iter().find(|d| d.id == known.id);
+        if let Some(temp) = listed.and_then(|d| d.temp_c) {
+            out.push(
+                Level {
+                    key: format!("nvme:{}:temp", known.id),
+                    kind: Kind::NvmeTemp,
+                    metric: "nvme.temp_c".into(),
+                    pair: &p.nvme_temp,
+                    margins: (p.hysteresis_c, p.hysteresis_c),
+                    subject: format!("NVMe {label} on {host} temperature"),
+                    unit: "°C",
+                }
+                .finding(temp)
+                .on_device(&label, &known.id),
+            );
+        }
+        if listed.is_some() || scan.complete {
+            out.push(
+                condition(
+                    format!("nvme:{}:missing", known.id),
+                    Kind::HardwareDropped,
+                    "nvme.present",
+                    AlertSeverity::Critical,
+                    60,
+                    listed.is_none().then(|| {
+                        format!(
+                            "NVMe {label} is missing from {host}. If it was removed on purpose, \
+                             reset the host's hardware baseline"
+                        )
+                    }),
+                )
+                .on_device(&label, &known.id),
+            );
+        }
+    }
+}
+
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// The percentage at which a file system reaches a limit: at `pct`, but only when no more
+/// than `free_gib` is free as well.
+fn effective_pct(pct: f64, free_gib: u64, usable_bytes: u64) -> f64 {
+    if free_gib == 0 || usable_bytes == 0 {
+        return pct;
+    }
+    pct.max(100.0 * (1.0 - free_gib as f64 * GIB / usable_bytes as f64))
+}
+
+/// How far below `level` a percentage must fall. Always leaves room above 0 and below 100.
+fn pct_margin(hysteresis: f64, level: f64) -> f64 {
+    hysteresis.min(level / 2.0).min((100.0 - level) / 2.0)
+}
+
+fn size(bytes: u64) -> String {
+    let gib = bytes as f64 / GIB;
+    if gib < 1.0 {
+        format!("{:.1} MiB", gib * 1024.0)
+    } else if gib < 1024.0 {
+        format!("{gib:.1} GiB")
+    } else {
+        format!("{:.1} TiB", gib / 1024.0)
+    }
+}
+
+/// Cuts a long path in the middle, so that a message always has room for the numbers.
+fn shortened(path: &str) -> String {
+    const LONGEST: usize = 60;
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= LONGEST {
+        return path.into();
+    }
+    let half = (LONGEST - 1) / 2;
+    let text = |part: &[char]| part.iter().collect::<String>();
+    format!(
+        "{}…{}",
+        text(&chars[..LONGEST - 1 - half]),
+        text(&chars[chars.len() - half..])
+    )
 }

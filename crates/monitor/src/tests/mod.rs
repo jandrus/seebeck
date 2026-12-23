@@ -4,6 +4,7 @@
 mod access;
 mod alerting;
 mod delivery;
+mod disk_alerts;
 mod disks;
 mod email;
 mod fleet;

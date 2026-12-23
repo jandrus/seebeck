@@ -18,6 +18,7 @@ use crate::delivery::Outboxes;
 use crate::email::Mailer;
 use crate::poller::NodeFetcher;
 use crate::rules::PollOutcome;
+use crate::storage::disks::NewScans;
 use crate::storage::nodes::NodeRuntime;
 use crate::storage::users::{NewUser, UserChange};
 use crate::storage::{Retention, Storage, StorageError};
@@ -164,13 +165,13 @@ impl MonitorCore {
                     .storage
                     .record_poll_success(id, &r.snapshot, r.latency_ms, now)
                     .map(|recorded| match recorded.new_sample {
-                        true => PollOutcome::NewSample,
-                        false => PollOutcome::SameSample,
+                        true => (PollOutcome::NewSample, recorded.new_scans),
+                        false => (PollOutcome::SameSample, recorded.new_scans),
                     }),
                 Err(e) => self
                     .storage
                     .record_poll_failure(id, e, now)
-                    .map(|()| PollOutcome::Failed),
+                    .map(|()| (PollOutcome::Failed, NewScans::default())),
             };
             match recorded {
                 Ok(outcome) => {

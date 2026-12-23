@@ -52,6 +52,13 @@ impl NewScans {
         self.filesystems || self.nvme
     }
 
+    pub fn of(self, kind: DiskKind) -> bool {
+        match kind {
+            DiskKind::Filesystem => self.filesystems,
+            DiskKind::Nvme => self.nvme,
+        }
+    }
+
     /// Compares with the snapshot that is stored.
     pub fn since(stored: Option<&str>, snap: &NodeSnapshot) -> Self {
         #[derive(Deserialize)]

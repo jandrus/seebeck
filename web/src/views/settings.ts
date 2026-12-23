@@ -72,13 +72,15 @@ function alarmsForm(): Html {
       ${override && html`<button type="button" class="btn" data-action="followFleet">Remove own limits</button>`}
     </div>
     <div class="form-grid">
-      ${LEVEL_RULES.map(({ key, title, unit }) => {
+      ${LEVEL_RULES.map(({ key, title, unit, note, fields = [] }) => {
         const pair = policy[key];
         return html`<div class="card-box">
           <h4><span>${title}</span>${toggle(`${key}.enabled`, pair.enabled)}</h4>
+          ${note && html`<p class="panel-sub">${note}</p>`}
           <div class="inline-row">
             ${input(`${key}.warn`, `Warning (${unit})`, pair.warn, true)}
             ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
+            ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
             ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
           </div>
         </div>`;

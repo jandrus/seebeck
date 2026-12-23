@@ -12,6 +12,14 @@ export interface AlarmPolicy {
   clock_skew_max_sec: number;
   cpu_temp: ThresholdPair;
   cpu_usage_pct: ThresholdPair;
+  disk_free_crit_gib: number;
+  /** 0 for both sizes leaves the decision to the percentage alone. */
+  disk_free_warn_gib: number;
+  disk_inodes_pct: ThresholdPair;
+  disk_not_mounted_enabled: boolean;
+  /** Reached only when no more than `disk_free_warn_gib` or `disk_free_crit_gib` is free
+   * as well, because a few percent of a large disk are still a lot. */
+  disk_used_pct: ThresholdPair;
   gpu_hotspot_temp: ThresholdPair;
   gpu_temp: ThresholdPair;
   gpu_usage_high_pct: ThresholdPair;
@@ -24,6 +32,7 @@ export interface AlarmPolicy {
   hysteresis_c: number;
   hysteresis_pct: number;
   memory_usage_pct: ThresholdPair;
+  nvme_temp: ThresholdPair;
   offline_after_failures: number;
   offline_after_sec: number;
   offline_enabled: boolean;
@@ -41,6 +50,11 @@ export interface AlarmPolicyOverride {
   clock_skew_max_sec?: number | null;
   cpu_temp?: ThresholdOverride | null;
   cpu_usage_pct?: ThresholdOverride | null;
+  disk_free_crit_gib?: number | null;
+  disk_free_warn_gib?: number | null;
+  disk_inodes_pct?: ThresholdOverride | null;
+  disk_not_mounted_enabled?: boolean | null;
+  disk_used_pct?: ThresholdOverride | null;
   gpu_hotspot_temp?: ThresholdOverride | null;
   gpu_temp?: ThresholdOverride | null;
   gpu_usage_high_pct?: ThresholdOverride | null;
@@ -53,6 +67,7 @@ export interface AlarmPolicyOverride {
   hysteresis_c?: number | null;
   hysteresis_pct?: number | null;
   memory_usage_pct?: ThresholdOverride | null;
+  nvme_temp?: ThresholdOverride | null;
   offline_after_failures?: number | null;
   offline_after_sec?: number | null;
   offline_enabled?: boolean | null;
@@ -63,7 +78,7 @@ export interface AlarmPolicyOverride {
   stale_telemetry_enabled?: boolean | null;
 }
 
-export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew";
+export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "disk_space" | "disk_inodes" | "nvme_temp" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew" | "disk_not_mounted";
 
 export interface AlertEvent {
   device?: string | null;

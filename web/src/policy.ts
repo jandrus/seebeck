@@ -2,8 +2,17 @@ import type { AlarmPolicy, AlarmPolicyOverride, ThresholdPair } from "./protocol
 
 type Key<T> = { [K in keyof AlarmPolicy]: AlarmPolicy[K] extends T ? K : never }[keyof AlarmPolicy];
 
+type Field = { key: Key<number>; label: string; decimals?: boolean };
+
 /** Rules with a warning and a critical level. */
-export const LEVEL_RULES: { key: Key<ThresholdPair>; title: string; unit: string }[] = [
+export const LEVEL_RULES: {
+  key: Key<ThresholdPair>;
+  title: string;
+  unit: string;
+  note?: string;
+  /** Limits that belong to the rule besides its levels. */
+  fields?: Field[];
+}[] = [
   { key: "cpu_temp", title: "CPU temperature", unit: "°C" },
   { key: "gpu_temp", title: "GPU temperature", unit: "°C" },
   { key: "gpu_hotspot_temp", title: "AMD GPU hotspot", unit: "°C" },
@@ -11,6 +20,18 @@ export const LEVEL_RULES: { key: Key<ThresholdPair>; title: string; unit: string
   { key: "memory_usage_pct", title: "Memory use", unit: "%" },
   { key: "gpu_vram_pct", title: "GPU VRAM use", unit: "%" },
   { key: "gpu_usage_high_pct", title: "GPU use high", unit: "%" },
+  {
+    key: "disk_used_pct",
+    title: "Disk space",
+    unit: "% full",
+    note: "A level is reached only when no more than so much is free as well. 0 for both sizes turns that off.",
+    fields: [
+      { key: "disk_free_warn_gib", label: "Warning (GiB free)" },
+      { key: "disk_free_crit_gib", label: "Critical (GiB free)" },
+    ],
+  },
+  { key: "disk_inodes_pct", title: "Disk inodes", unit: "%", note: "Too many small files can fill a disk, too." },
+  { key: "nvme_temp", title: "NVMe temperature", unit: "°C" },
 ];
 
 /** Every other rule. */
@@ -18,7 +39,7 @@ export const OTHER_RULES: {
   title: string;
   enabled?: Key<boolean>;
   note?: string;
-  fields: { key: Key<number>; label: string; decimals?: boolean }[];
+  fields: Field[];
 }[] = [
   {
     title: "Host offline",
@@ -45,7 +66,13 @@ export const OTHER_RULES: {
   {
     title: "Missing hardware",
     enabled: "hardware_drop_enabled",
-    note: "A GPU or CPU temperature sensor that was seen before is gone.",
+    note: "A GPU, NVMe drive or CPU temperature sensor that was seen before is gone.",
+    fields: [],
+  },
+  {
+    title: "Disk not mounted",
+    enabled: "disk_not_mounted_enabled",
+    note: "A local file system that was mounted before is gone. USB sticks do not count.",
     fields: [],
   },
   {

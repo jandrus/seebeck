@@ -13,6 +13,24 @@ fn a_policy_stored_by_v0_1_0_loads_without_losing_custom_limits() {
         loaded.policy.clock_skew_max_sec,
         AlarmPolicy::default().clock_skew_max_sec
     );
+    let p = loaded.policy;
+    assert_eq!((p.disk_used_pct.warn, p.disk_used_pct.crit), (90.0, 95.0));
+    assert_eq!((p.disk_free_warn_gib, p.disk_free_crit_gib), (50, 20));
+    assert_eq!((p.nvme_temp.warn, p.nvme_temp.crit), (70.0, 80.0));
+    assert!(p.disk_not_mounted_enabled);
+}
+
+#[test]
+fn free_space_limits_are_both_off_or_in_order() {
+    let valid = |warn, crit| {
+        let mut p = AlarmPolicy::default();
+        (p.disk_free_warn_gib, p.disk_free_crit_gib) = (warn, crit);
+        p.validate().is_ok()
+    };
+    assert!(valid(50, 20) && valid(0, 0) && valid(1_048_576, 1));
+    for (warn, crit) in [(20, 50), (20, 20), (50, 0), (0, 20), (1_048_577, 1)] {
+        assert!(!valid(warn, crit), "{warn} and {crit}");
+    }
 }
 
 #[test]
@@ -53,7 +71,7 @@ fn a_partial_policy_is_rejected_by_the_api_type() {
 #[test]
 fn nonsensical_policies_are_rejected() {
     type Edit = fn(&mut AlarmPolicy);
-    let cases: [(&str, Edit); 9] = [
+    let cases: [(&str, Edit); 12] = [
         ("warn above crit", |p| p.cpu_temp.warn = 95.0),
         ("warn equals crit", |p| p.cpu_temp.warn = p.cpu_temp.crit),
         ("temperature out of range", |p| p.gpu_temp.crit = 1000.0),
@@ -65,6 +83,13 @@ fn nonsensical_policies_are_rejected() {
         }),
         ("zero stale limit", |p| p.stale_after_sec = 0),
         ("timer longer than a day", |p| p.cpu_temp.for_sec = 90_000),
+        ("disk limit nothing can stay below", |p| {
+            p.disk_used_pct.warn = 0.5
+        }),
+        ("disk limit that is reached too late", |p| {
+            p.disk_used_pct.crit = 99.5
+        }),
+        ("inode limit above 99", |p| p.disk_inodes_pct.crit = 100.0),
     ];
     for (name, edit) in cases {
         let mut p = AlarmPolicy::default();

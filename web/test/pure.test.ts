@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { flag, html } from "../src/dom.ts";
-import { changedFields, editOverride, editPolicy, policyDifferences, readPolicy } from "../src/policy.ts";
+import {
+  changedFields,
+  editOverride,
+  editPolicy,
+  LEVEL_RULES,
+  OTHER_RULES,
+  policyDifferences,
+  readPolicy,
+} from "../src/policy.ts";
 import { axisTicks, colorSlots, segments, windowSeconds } from "../src/series.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
@@ -89,4 +98,16 @@ test("saving changes only what was edited, whatever happened to the limits meanw
   const own = { cpu_temp: { warn: 65, crit: null }, gpu_temp: { warn: 50 }, hysteresis_c: 1 } as never;
   const back = { gpu_temp: { warn: 80 }, hysteresis_c: 3 } as never;
   assert.deepEqual(editOverride(own, now, back), { cpu_temp: { warn: 65 }, hysteresis_c: 3 });
+});
+
+test("every limit can be edited on the page", () => {
+  const shown = [
+    ...LEVEL_RULES.flatMap((r) => [r.key, ...(r.fields ?? []).map((f) => f.key)]),
+    ...OTHER_RULES.flatMap((r) => [...(r.enabled ? [r.enabled] : []), ...r.fields.map((f) => f.key)]),
+  ].sort();
+  const types = readFileSync(new URL("../src/protocol.gen.ts", import.meta.url), "utf8");
+  const policy = /export interface AlarmPolicy \{([^}]*)\}/.exec(types)?.[1] ?? "";
+  const known = [...policy.matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]).sort();
+  assert.ok(known.length > 20);
+  assert.deepEqual(shown, known);
 });
