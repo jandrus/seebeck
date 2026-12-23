@@ -7,7 +7,7 @@ use collector::amd_drm::AmdDrmReader;
 use collector::hwmon::HwmonReader;
 use collector::pci_ids::PciIdDb;
 use collector::procfs::ProcfsReader;
-use collector::{GpuSample, GpuSource, HostSample, HostSource, LinuxHost};
+use collector::{DiskScans, GpuSample, GpuSource, HostSample, HostSource, LinuxHost};
 use config::NodeConfig;
 use disks::no_disks;
 use sampler::Sampler;
@@ -457,7 +457,12 @@ fn a_host_read_that_never_returns_is_noticed_without_a_first_sample() {
 
 #[test]
 fn when_every_source_stops_the_timestamp_stops_and_health_fails() {
-    let sampler = Sampler::idle(host_sample(97.0), vec![], Duration::from_secs(5));
+    let sampler = Sampler::idle(
+        host_sample(97.0),
+        vec![],
+        DiskScans::default(),
+        Duration::from_secs(5),
+    );
     let start = Instant::now();
     let fresh = sampler.snapshot(start).unwrap();
     assert_eq!(fresh.cpu.temp_c, Some(97.0));
@@ -485,6 +490,7 @@ fn test_router(allow_from: &[&str]) -> axum::Router {
                 ..Default::default()
             },
         )],
+        DiskScans::default(),
         Duration::from_secs(5),
     );
     build_router(NodeHttpState {

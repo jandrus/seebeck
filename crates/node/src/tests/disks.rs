@@ -1,19 +1,26 @@
 //! Local disks, on made-up machines: a /proc, /sys, /dev and /etc in a temporary folder.
 
-use super::write_fixture;
+use super::{CountingHost, host_sample, wait_for, write_fixture};
+use crate::collector::TelemetryCollector;
 use crate::collector::disks::{DiskSample, DiskSource, Disks, Progress};
 use crate::collector::filesystems::{Counts, FilesystemReader, OpenFolder, PathProbe};
 use crate::collector::mounts::MountTable;
 use crate::collector::nvme::NvmeReader;
+use crate::http::{NodeHttpState, build_router};
+use crate::sampler::Sampler;
+use axum::http::Method;
+use jiff::Timestamp;
 use seebeck_protocol::{Filesystem, NvmeDrive};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use tower::ServiceExt;
 
 const GIB: u64 = 1 << 30;
 
@@ -1328,47 +1335,87 @@ fn nothing_is_asked_of_a_drive_that_is_not_needed() {
 
 // ---------- One look, for the command line ----------
 
-/// Answers with its list, or never.
+/// Answers with its list `answers` times, and then never again.
 pub struct FakeDisks<T> {
+    pub name: &'static str,
     pub items: Vec<T>,
-    pub hangs: Option<Mutex<mpsc::Receiver<()>>>,
+    pub answers: usize,
+    pub reads: AtomicUsize,
+    /// Returns when the test is over.
+    pub blocked: Mutex<mpsc::Receiver<()>>,
+}
+
+impl<T> FakeDisks<T> {
+    fn new(name: &'static str, items: Vec<T>, answers: usize) -> (Arc<Self>, mpsc::Sender<()>) {
+        let (release, blocked) = mpsc::channel();
+        let source = Self {
+            name,
+            items,
+            answers,
+            reads: AtomicUsize::new(0),
+            blocked: Mutex::new(blocked),
+        };
+        (Arc::new(source), release)
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
 }
 
 impl<T: Clone + Send + Sync> DiskSource<T> for FakeDisks<T> {
     fn name(&self) -> &'static str {
-        "filesystems"
+        self.name
     }
     fn read(&self, progress: &Progress) -> DiskSample<T> {
         progress.reading("/slow");
-        if let Some(blocked) = &self.hangs {
-            let _ = blocked.lock().unwrap().recv();
+        if self.reads.fetch_add(1, Ordering::SeqCst) >= self.answers {
+            let _ = self.blocked.lock().unwrap().recv();
         }
         DiskSample::of(self.items.clone())
+    }
+}
+
+fn filesystem(path: &str) -> Filesystem {
+    Filesystem {
+        id: format!("fs-{path}"),
+        temporary_id: false,
+        path: path.into(),
+        path_key: path.into(),
+        fs_type: "ext4".into(),
+        read_only: false,
+        removable: false,
+        total_bytes: Some(1000),
+        used_bytes: Some(600),
+        free_bytes: Some(200),
+        used_pct: Some(75.0),
+        inodes_used_pct: None,
+    }
+}
+
+fn drive(name: &str) -> NvmeDrive {
+    NvmeDrive {
+        id: format!("nvme-{name}"),
+        name: name.into(),
+        model: "Test \"Drive\"".into(),
+        temp_c: Some(41.5),
+        crit_c: Some(84.85),
     }
 }
 
 /// A machine without any disk.
 pub fn no_disks() -> Disks {
     Disks {
-        filesystems: Arc::new(FakeDisks {
-            items: vec![],
-            hangs: None,
-        }),
-        nvme: Arc::new(FakeDisks {
-            items: vec![],
-            hangs: None,
-        }),
+        filesystems: FakeDisks::new("filesystems", vec![], usize::MAX).0,
+        nvme: FakeDisks::new("nvme", vec![], usize::MAX).0,
     }
 }
 
 #[test]
 fn one_look_at_the_disks_gives_up_in_time() {
-    let (release, blocked) = mpsc::channel();
+    let (filesystems, release) = FakeDisks::new("filesystems", vec![], 0);
     let hanging = Disks {
-        filesystems: Arc::new(FakeDisks {
-            items: vec![],
-            hangs: Some(Mutex::new(blocked)),
-        }),
+        filesystems,
         ..no_disks()
     };
     let start = Instant::now();
@@ -1384,6 +1431,220 @@ fn one_look_at_the_disks_gives_up_in_time() {
 
     let scans = no_disks().look_once(Duration::from_secs(5));
     assert_eq!(scans.filesystems.unwrap().sample.items, Some(vec![]));
+}
+
+// ---------- Sampling ----------
+
+const TICK: Duration = Duration::from_millis(10);
+
+fn sampler_with(disks: Disks) -> (Arc<Sampler>, Arc<CountingHost>) {
+    let host = Arc::new(CountingHost(AtomicUsize::new(0)));
+    let collector = TelemetryCollector::new(host.clone(), vec![], disks, None);
+    let sampler = Sampler::start_with(Arc::new(collector), TICK, TICK);
+    (sampler, host)
+}
+
+/// A moment at which the last answer of the hanging source is too old, and the readings
+/// of everything else are not.
+fn when_stalled(sampler: &Sampler) -> Instant {
+    let later = Instant::now() + sampler.stall_after() - TICK / 2;
+    std::thread::sleep(TICK * 3);
+    later
+}
+
+#[test]
+fn a_file_system_that_never_answers_blocks_only_itself() {
+    let (filesystems, release) = FakeDisks::new("filesystems", vec![filesystem("/data")], 1);
+    let nvme = FakeDisks::new("nvme", vec![drive("nvme0")], usize::MAX).0;
+    let (sampler, host) = sampler_with(Disks {
+        filesystems: filesystems.clone(),
+        nvme,
+    });
+    wait_for("the second read to hang", || filesystems.reads() == 2);
+    let before = sampler.snapshot(Instant::now()).unwrap();
+    assert_eq!(
+        before.filesystems.as_ref().unwrap().items,
+        [filesystem("/data")]
+    );
+
+    let seen = host.0.load(Ordering::SeqCst);
+    wait_for("more cpu reads", || {
+        host.0.load(Ordering::SeqCst) > seen + 3
+    });
+    assert_eq!(filesystems.reads(), 2, "stuck reads must not pile up");
+
+    let later = when_stalled(&sampler);
+    let snap = sampler.snapshot(later).unwrap();
+    let scan = snap.filesystems.as_ref().unwrap();
+    assert_eq!(scan.items, [filesystem("/data").without_readings()]);
+    assert!(!scan.complete, "nothing may be concluded from it");
+    assert_eq!(scan.taken_at, before.filesystems.unwrap().taken_at);
+    assert_eq!(snap.nvme.unwrap().items, [drive("nvme0")]);
+    assert_eq!(snap.cpu.temp_c, Some(50.0));
+    let [error] = &snap.sensor_errors[..] else {
+        panic!("{:?}", snap.sensor_errors);
+    };
+    assert_eq!(
+        (error.component.as_str(), error.code.as_str()),
+        ("filesystems", "collector_stalled")
+    );
+    assert!(error.message.contains("/slow"), "{}", error.message);
+    // Ready, and systemd is still told that the node is alive.
+    let health = sampler.health(later);
+    assert_eq!((health.status.as_str(), health.ready), ("degraded", true));
+    drop(release);
+}
+
+#[test]
+fn an_nvme_drive_that_never_answers_blocks_only_itself() {
+    let (nvme, release) = FakeDisks::new("nvme", vec![drive("nvme0")], 1);
+    let filesystems = FakeDisks::new("filesystems", vec![filesystem("/")], usize::MAX).0;
+    let (sampler, _) = sampler_with(Disks {
+        filesystems,
+        nvme: nvme.clone(),
+    });
+    wait_for("the second read to hang", || nvme.reads() == 2);
+    let snap = sampler.snapshot(when_stalled(&sampler)).unwrap();
+    let scan = snap.nvme.unwrap();
+    assert_eq!(scan.items, [drive("nvme0").without_readings()]);
+    assert!(!scan.complete);
+    assert_eq!(snap.filesystems.unwrap().items, [filesystem("/")]);
+    assert_eq!(snap.sensor_errors[0].component, "nvme");
+    drop(release);
+}
+
+#[test]
+fn a_disk_that_hangs_at_once_does_not_delay_the_start() {
+    let (filesystems, release) = FakeDisks::new("filesystems", vec![], 0);
+    let (sampler, _) = sampler_with(Disks {
+        filesystems,
+        ..no_disks()
+    });
+    wait_for("the first snapshot", || {
+        sampler.snapshot(Instant::now()).is_some()
+    });
+    let snap = sampler.snapshot(Instant::now()).unwrap();
+    assert_eq!(snap.filesystems, None, "nothing is known yet");
+    assert!(snap.sensor_errors.is_empty());
+
+    let snap = sampler.snapshot(when_stalled(&sampler) + TICK).unwrap();
+    assert_eq!(snap.filesystems, None);
+    assert_eq!(snap.sensor_errors[0].component, "filesystems");
+    drop(release);
+}
+
+/// In a look that took long the first readings are old, so the beginning counts.
+#[test]
+fn a_look_is_as_old_as_its_beginning() {
+    let (filesystems, release) = FakeDisks::new("filesystems", vec![filesystem("/")], 0);
+    let (sampler, _) = sampler_with(Disks {
+        filesystems: filesystems.clone(),
+        ..no_disks()
+    });
+    wait_for("the read to begin", || filesystems.reads() == 1);
+    let during = Timestamp::now();
+    drop(release);
+    let mut scan = None;
+    wait_for("the read to end", || {
+        let snap = sampler.snapshot(Instant::now());
+        scan = snap.and_then(|s| s.filesystems);
+        scan.is_some()
+    });
+    assert!(scan.unwrap().taken_at <= during);
+}
+
+fn idle_with_disks(interval: Duration) -> (Arc<Sampler>, Instant) {
+    let disks = Disks {
+        filesystems: FakeDisks::new(
+            "filesystems",
+            vec![filesystem("/a\"b"), filesystem("/new").without_readings()],
+            1,
+        )
+        .0,
+        nvme: FakeDisks::new("nvme", vec![drive("nvme0")], 1).0,
+    };
+    let scans = disks.look_once(Duration::from_secs(5));
+    let sampler = Sampler::idle(host_sample(50.0), vec![], scans, interval);
+    (sampler, Instant::now())
+}
+
+#[test]
+fn disks_are_read_less_often_and_are_not_called_stalled_for_that() {
+    let (sampler, start) = idle_with_disks(Duration::from_secs(5));
+    let errors = |after: u64| -> Vec<String> {
+        let snap = sampler
+            .snapshot(start + Duration::from_secs(after))
+            .unwrap();
+        let errors = snap.sensor_errors.into_iter();
+        errors.map(|e| e.component).collect()
+    };
+    assert_eq!(errors(10), Vec::<String>::new());
+    // The CPU is read every 5 seconds, the disks every 30.
+    assert_eq!(errors(85), ["host"]);
+    assert_eq!(errors(95), ["host", "filesystems", "nvme"]);
+    let snap = sampler.snapshot(start).unwrap();
+    assert_eq!(
+        (snap.sample_interval_sec, snap.nvme.unwrap().interval_sec),
+        (Some(5), 30)
+    );
+
+    // A node that reads everything rarely reads the disks as rarely.
+    let (sampler, start) = idle_with_disks(Duration::from_secs(120));
+    let snap = sampler.snapshot(start + Duration::from_secs(300)).unwrap();
+    assert_eq!(snap.sensor_errors.len(), 0);
+    assert_eq!(snap.filesystems.unwrap().interval_sec, 120);
+}
+
+#[test]
+fn a_new_look_at_the_disks_does_not_make_other_readings_new() {
+    let (sampler, start) = idle_with_disks(Duration::from_secs(5));
+    let before = sampler.snapshot(start).unwrap();
+    std::thread::sleep(TICK);
+    let disks = no_disks().look_once(Duration::from_secs(5));
+    sampler.put_disks(disks);
+    let after = sampler.snapshot(Instant::now()).unwrap();
+    assert_ne!(after.nvme.unwrap().taken_at, before.nvme.unwrap().taken_at);
+    assert_eq!(after.collected_at, before.collected_at);
+}
+
+#[tokio::test]
+async fn the_node_shows_its_disks_everywhere() {
+    let (sampler, _) = idle_with_disks(Duration::from_secs(5));
+    let app = build_router(NodeHttpState {
+        sampler,
+        allow_from: Arc::default(),
+    });
+    let text = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let request = super::request(Method::GET, path, "10.0.0.1:5000");
+            let response = app.oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+            String::from_utf8(body.unwrap().to_vec()).unwrap()
+        }
+    };
+    let metrics = text("/metrics").await;
+    let labels = r#"host="rig-01",fs_id="fs-/a\"b",path="/a\"b",fs_type="ext4""#;
+    for line in [
+        format!("seebeck_filesystem_size_bytes{{{labels}}} 1000"),
+        format!("seebeck_filesystem_used_bytes{{{labels}}} 600"),
+        format!("seebeck_filesystem_free_bytes{{{labels}}} 200"),
+        format!("seebeck_filesystem_used_percent{{{labels}}} 75"),
+        r#"seebeck_nvme_temperature_celsius{host="rig-01",nvme_id="nvme-nvme0",name="nvme0"} 41.5"#
+            .into(),
+    ] {
+        assert!(
+            metrics.lines().any(|l| l == line),
+            "{line} is not in\n{metrics}"
+        );
+    }
+    assert!(!metrics.contains("/new"), "no reading is not zero");
+    assert!(!metrics.contains("inodes_used_percent{"));
+
+    let summary: serde_json::Value = serde_json::from_str(&text("/api/v1/summary").await).unwrap();
+    assert_eq!(summary["max_disk_used_pct"], 75.0);
+    assert_eq!(summary["max_nvme_temp_c"], 41.5);
+    assert!(text("/llms.txt").await.contains("NVMe"));
 }
 
 // ---------- This machine ----------

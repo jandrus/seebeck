@@ -123,6 +123,10 @@ impl TelemetryCollector {
         sample
     }
 
+    pub fn disks(&self) -> &Disks {
+        &self.disks
+    }
+
     pub fn gpu_sources(&self) -> &[Arc<dyn GpuSource>] {
         &self.gpus
     }

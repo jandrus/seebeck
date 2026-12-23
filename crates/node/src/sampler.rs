@@ -1,23 +1,30 @@
 use jiff::Timestamp;
-use seebeck_protocol::{MemoryMetrics, NodeHealth, NodeSnapshot};
+use seebeck_protocol::{Filesystem, MemoryMetrics, NodeHealth, NodeSnapshot, NvmeDrive};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::error;
 
-use crate::collector::{
-    DiskScans, GpuSample, HostSample, STALLED, TelemetryCollector, assemble, stalled,
+use crate::collector::disks::{
+    DISK_INTERVAL, DiskSample, DiskScan, DiskScans, DiskSource, Disks, Progress,
 };
+use crate::collector::{GpuSample, HostSample, STALLED, TelemetryCollector, assemble, stalled};
 
 /// Reads each sensor source on its own thread and combines the latest samples.
 ///
 /// A driver call that never returns therefore blocks one thread, not the node, and
 /// stuck calls cannot pile up. Readings older than [`Sampler::stall_after`] are
 /// dropped rather than repeated.
+///
+/// Disks are read less often than the rest, and nothing waits for them: until their first
+/// answer they are simply not in the snapshot.
 pub struct Sampler {
     host: Slot<HostSample>,
     gpus: Vec<(&'static str, Slot<GpuSample>)>,
+    filesystems: DiskSlot<Filesystem>,
+    nvme: DiskSlot<NvmeDrive>,
     interval: Duration,
+    disk_interval: Duration,
     started_at: Instant,
 }
 
@@ -36,10 +43,14 @@ impl<T: Clone> Slot<T> {
     }
 
     fn store(&self, value: T) {
+        self.store_as_of(Instant::now(), Timestamp::now(), value);
+    }
+
+    fn store_as_of(&self, taken: Instant, taken_at: Timestamp, value: T) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Sample {
             value,
-            taken: Instant::now(),
-            taken_at: Timestamp::now(),
+            taken,
+            taken_at,
         });
     }
 
@@ -54,14 +65,84 @@ impl<T> Sample<T> {
     }
 }
 
+/// The latest sample of a disk source, and what the source is reading now.
+struct DiskSlot<T> {
+    name: &'static str,
+    slot: Slot<DiskSample<T>>,
+    progress: Progress,
+}
+
+impl<T: Clone> DiskSlot<T> {
+    fn empty(name: &'static str) -> Self {
+        Self {
+            name,
+            slot: Slot::empty(),
+            progress: Progress::default(),
+        }
+    }
+
+    /// Reads the source once. The age counts from the beginning, because in a look that
+    /// took long the first readings are old.
+    fn fill(&self, source: &dyn DiskSource<T>) {
+        let (taken, taken_at) = (Instant::now(), Timestamp::now());
+        let sample = source.read(&self.progress);
+        self.slot.store_as_of(taken, taken_at, sample);
+    }
+
+    /// The latest scan. If its readings are too old, the disks are listed without them.
+    fn scan(&self, clock: &DiskClock, without_readings: fn(T) -> T) -> Option<DiskScan<T>> {
+        let latest = self.slot.latest();
+        let taken_at = latest
+            .as_ref()
+            .map_or(Timestamp::UNIX_EPOCH, |s| s.taken_at);
+        let age = match &latest {
+            Some(s) => s.age(clock.now),
+            None => clock.since_start,
+        };
+        let sample = if age <= clock.limit {
+            latest?.value
+        } else {
+            let last = latest.and_then(|s| s.value.items);
+            let known = last.map(|items| items.into_iter().map(without_readings).collect());
+            DiskSample {
+                items: known,
+                ..DiskSample::failed(stalled(self.name, Some(&self.progress.now())))
+            }
+        };
+        Some(DiskScan {
+            taken_at,
+            interval_sec: clock.interval.as_secs(),
+            sample,
+        })
+    }
+}
+
+struct DiskClock {
+    now: Instant,
+    since_start: Duration,
+    limit: Duration,
+    interval: Duration,
+}
+
 impl Sampler {
     /// Starts one thread per source.
     pub fn start(collector: Arc<TelemetryCollector>, interval: Duration) -> Arc<Self> {
+        Self::start_with(collector, interval, interval.max(DISK_INTERVAL))
+    }
+
+    pub fn start_with(
+        collector: Arc<TelemetryCollector>,
+        interval: Duration,
+        disk_interval: Duration,
+    ) -> Arc<Self> {
         let names = collector.gpu_sources().iter().map(|s| s.name());
         let sampler = Arc::new(Self {
             host: Slot::empty(),
             gpus: names.map(|n| (n, Slot::empty())).collect(),
+            filesystems: DiskSlot::empty(collector.disks().filesystems.name()),
+            nvme: DiskSlot::empty(collector.disks().nvme.name()),
             interval,
+            disk_interval,
             started_at: Instant::now(),
         });
 
@@ -73,6 +154,13 @@ impl Sampler {
                 s.gpus[i].1.store(source.read_gpus());
             });
         }
+        let Disks { filesystems, nvme } = collector.disks().clone();
+        let s = Arc::clone(&sampler);
+        spawn(filesystems.name(), disk_interval, move || {
+            s.filesystems.fill(&*filesystems);
+        });
+        let s = Arc::clone(&sampler);
+        spawn(nvme.name(), disk_interval, move || s.nvme.fill(&*nvme));
         sampler
     }
 
@@ -81,24 +169,55 @@ impl Sampler {
     pub fn idle(
         host: HostSample,
         gpus: Vec<(&'static str, GpuSample)>,
+        disks: DiskScans,
         interval: Duration,
     ) -> Arc<Self> {
         let sampler = Self {
             host: Slot::empty(),
             gpus: gpus.iter().map(|(n, _)| (*n, Slot::empty())).collect(),
+            filesystems: DiskSlot::empty("filesystems"),
+            nvme: DiskSlot::empty("nvme"),
             interval,
+            disk_interval: interval.max(DISK_INTERVAL),
             started_at: Instant::now(),
         };
         sampler.host.store(host);
         for (slot, (_, sample)) in sampler.gpus.iter().zip(gpus) {
             slot.1.store(sample);
         }
+        sampler.put_disks(disks);
         Arc::new(sampler)
+    }
+
+    #[cfg(test)]
+    pub fn put_disks(&self, disks: DiskScans) {
+        let now = Instant::now();
+        if let Some(scan) = disks.filesystems {
+            let slot = &self.filesystems.slot;
+            slot.store_as_of(now, scan.taken_at, scan.sample);
+        }
+        if let Some(scan) = disks.nvme {
+            let slot = &self.nvme.slot;
+            slot.store_as_of(now, scan.taken_at, scan.sample);
+        }
     }
 
     /// How old a reading may get before its source counts as stalled.
     pub fn stall_after(&self) -> Duration {
-        (self.interval * 3).max(Duration::from_secs(15))
+        stall_after(self.interval)
+    }
+
+    fn disk_scans(&self, now: Instant) -> DiskScans {
+        let clock = DiskClock {
+            now,
+            since_start: now.saturating_duration_since(self.started_at),
+            limit: stall_after(self.disk_interval),
+            interval: self.disk_interval,
+        };
+        DiskScans {
+            filesystems: self.filesystems.scan(&clock, Filesystem::without_readings),
+            nvme: self.nvme.scan(&clock, NvmeDrive::without_readings),
+        }
     }
 
     /// The current state of this machine, or `None` until every source has either
@@ -132,7 +251,7 @@ impl Sampler {
         Some(assemble(
             host,
             gpus,
-            DiskScans::default(),
+            self.disk_scans(now),
             collected_at,
             Some(self.interval.as_secs()),
         ))
@@ -171,6 +290,10 @@ impl Sampler {
             sensor_error_count: snapshot.map_or(0, |s| s.sensor_errors.len()),
         }
     }
+}
+
+fn stall_after(interval: Duration) -> Duration {
+    (interval * 3).max(Duration::from_secs(15))
 }
 
 fn spawn(name: &str, interval: Duration, mut read: impl FnMut() + Send + 'static) {

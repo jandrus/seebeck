@@ -4,7 +4,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use seebeck_protocol::{NodeSummary, wire_definitions};
+use seebeck_protocol::{NodeSnapshot, NodeSummary, wire_definitions};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
@@ -208,6 +208,8 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
         }
     }
 
+    push_disk_metrics(&mut out, &host, &snap);
+
     out.push_str(&format!(
         "seebeck_sensor_errors_total{{host=\"{host}\"}} {}\n",
         snap.sensor_errors.len()
@@ -224,12 +226,46 @@ async fn get_prometheus_metrics(State(state): State<NodeHttpState>) -> Response 
         .into_response()
 }
 
+/// Disks and drives without a reading are left out. They are never 0.
+fn push_disk_metrics(out: &mut String, host: &str, snap: &NodeSnapshot) {
+    let filesystems = snap.filesystems.iter().flat_map(|s| &s.items);
+    for f in filesystems {
+        let labels = format!(
+            "host=\"{host}\",fs_id=\"{}\",path=\"{}\",fs_type=\"{}\"",
+            escape_prom(&f.id),
+            escape_prom(&f.path),
+            escape_prom(&f.fs_type)
+        );
+        let readings = [
+            ("size_bytes", f.total_bytes.map(|b| b as f64)),
+            ("used_bytes", f.used_bytes.map(|b| b as f64)),
+            ("free_bytes", f.free_bytes.map(|b| b as f64)),
+            ("used_percent", f.used_pct),
+            ("inodes_used_percent", f.inodes_used_pct),
+        ];
+        for (name, value) in readings {
+            if let Some(value) = value {
+                out.push_str(&format!("seebeck_filesystem_{name}{{{labels}}} {value}\n"));
+            }
+        }
+    }
+    for d in snap.nvme.iter().flat_map(|s| &s.items) {
+        if let Some(temp) = d.temp_c {
+            out.push_str(&format!(
+                "seebeck_nvme_temperature_celsius{{host=\"{host}\",nvme_id=\"{}\",name=\"{}\"}} {temp}\n",
+                escape_prom(&d.id),
+                escape_prom(&d.name)
+            ));
+        }
+    }
+}
+
 async fn get_llms_txt() -> impl IntoResponse {
     let doc = "# seebeck-node\n\n\
-> Strictly read-only Linux hardware telemetry daemon (HTTP GET/HEAD only). Exposes CPU/RAM/GPU thermals, utilization, VRAM, and sensor error diagnostics with zero mutating endpoints.\n\n\
+> Strictly read-only Linux hardware telemetry daemon (HTTP GET/HEAD only). Exposes CPU/RAM/GPU thermals, utilization, VRAM, space on local disks, NVMe temperatures, and sensor error diagnostics with zero mutating endpoints.\n\n\
 ## Endpoints\n\n\
 - [Compact Summary](/api/v1/summary): Token-efficient single-host JSON summary.\n\
-- [Full Telemetry](/api/v1/telemetry): Full NodeSnapshot JSON including per-GPU metrics and sensor_errors.\n\
+- [Full Telemetry](/api/v1/telemetry): Full NodeSnapshot JSON including per-GPU metrics, `filesystems`, `nvme` and sensor_errors. Network drives are never listed.\n\
 - [Health](/health): Readiness and uptime status.\n\
 - [Prometheus Metrics](/metrics): Prometheus text exposition format.\n\
 - [OpenAPI 3.1 Spec](/openapi.json): Machine-readable OpenAPI 3.1.1 schema.\n";

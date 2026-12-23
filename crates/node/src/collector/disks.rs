@@ -109,7 +109,7 @@ pub fn short_hash(purpose: &str, secret: &[&[u8]]) -> String {
 /// A sample, and when it was taken.
 #[derive(Debug, Clone)]
 pub struct DiskScan<T> {
-    /// When the source began to read.
+    /// When the source began to read. Without items it means nothing.
     pub taken_at: Timestamp,
     pub interval_sec: u64,
     pub sample: DiskSample<T>,
