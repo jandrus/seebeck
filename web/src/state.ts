@@ -10,7 +10,7 @@ import type {
   UserView,
 } from "./protocol.gen";
 
-export type ViewId = "dashboard" | "alerts" | "settings" | "users" | "agents";
+export type ViewId = "dashboard" | "host" | "alerts" | "settings" | "users" | "agents";
 
 /** What the page knows. Views draw from it and never change what came from the monitor. */
 export const state = {
@@ -24,10 +24,12 @@ export const state = {
   settings: {} as MonitorSettingsView,
   users: null as UserView[] | null,
 
-  /** The host to show, or null for all. */
+  /** The host whose page is open. Null on every other page. */
   host: null as string | null,
   vendor: "all",
   window: "1h",
+  /** How many days of readings the monitor keeps. */
+  historyDays: 30,
   /** 0 pauses it. */
   refreshSec: 10,
 

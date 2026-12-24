@@ -73,7 +73,7 @@ A large disk is not reported while much space is left on it: at first, the warni
 
 ### What happened before, and on your phone
 
-Choose a period from 15 minutes to 7 days, one machine, or one GPU vendor. The page fits a phone too. Readings are kept for 30 days, unless you choose another time.
+Choose a period from 15 minutes to 30 days, or one GPU vendor. Click a machine to open its own page, with all its readings, their history and its past alerts. The page fits a phone too. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
 
 <p align="center">
   <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
@@ -167,7 +167,7 @@ cargo build --release --workspace
 ./target/release/seebeck serve --db ./seebeck.db --bind 127.0.0.1:8080
 ```
 
-**4. Open <http://127.0.0.1:8080>.** The monitor has printed a one-time **setup code** in its terminal. Enter it to create your administrator account. Then open **Settings → Hosts** and add `http://127.0.0.1:9110`.
+**4. Open <http://127.0.0.1:8080>.** The monitor has printed a one-time **setup code** in its terminal. Enter it to create your administrator account. Then choose **Add host** on the dashboard and enter `http://127.0.0.1:9110`.
 
 To stop, press <kbd>Ctrl</kbd>+<kbd>C</kbd> in both terminals. To remove the trial, delete all files whose names start with `seebeck.db`.
 

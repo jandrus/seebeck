@@ -66,6 +66,8 @@ function scales(el: HTMLElement, data: ChartData) {
 }
 
 function draw(el: HTMLElement, data: ChartData): void {
+  // What somebody is reading stays marked when new readings arrive.
+  const { at } = el.dataset;
   const withData = data.series.filter((s) => s.points.length > 0);
   if (withData.length === 0) {
     show(el, html`<div class="empty-state">No readings in this period.</div>`);
@@ -136,9 +138,11 @@ function draw(el: HTMLElement, data: ChartData): void {
           </tbody>
         </table>
       </div>
-      ${rest > 0 && html`<p class="note">${rest} more in grey. Point at the chart to read them, or choose a host.</p>`}
+      ${rest > 0 && html`<p class="note">${rest} more in grey. Point at the chart to read them.</p>`}
       ${data.incomplete && html`<p class="note">Some of the history could not be loaded.</p>`}`
   );
+  const svg = el.querySelector("svg");
+  if (at && svg) point(el, svg.getBoundingClientRect().left + x(Number(at)));
 }
 
 function tick(ms: number, windowSec: number): string {

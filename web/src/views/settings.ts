@@ -1,8 +1,9 @@
 import { api } from "../api";
 import { redrawView, refresh } from "../app";
 import { confirmDialog, field, isChecked, openDialog } from "../dialog";
-import { byId, errorText, flag, html, toast, type Html } from "../dom";
+import { byId, flag, html, toast, type Html } from "../dom";
 import { count, statusPill } from "../format";
+import { addHost, hostFields } from "../hosts";
 import {
   changedFields,
   editOverride,
@@ -243,10 +244,7 @@ function nodesTab(): Html {
     <form class="card-box" data-form="addNode">
       <h4><span>Add a host running <code>seebeck-node</code></span></h4>
       <div class="inline-row">
-        <div class="field grow"><label for="hostUrl">Address</label>
-          <input type="url" id="hostUrl" name="url" placeholder="http://10.0.1.11:9110" required /></div>
-        <div class="field grow"><label for="hostName">Name</label>
-          <input type="text" id="hostName" name="name" placeholder="rig-01" required /></div>
+        ${hostFields()}
         <button type="button" class="btn bottom" data-action="probe">Test</button>
         <button type="submit" class="btn primary bottom">Add</button>
       </div>
@@ -384,24 +382,6 @@ export const settings: View = {
       // A port somebody chose on purpose stays.
       if (usual && ENCRYPTION.some((e) => e.port === Number(port.value))) port.value = String(usual.port);
     },
-    probe: async (el) => {
-      const form = el.closest("form")!;
-      const url = form.elements.namedItem("url") as HTMLInputElement;
-      if (!url.reportValidity()) return;
-      const out = byId("probeOutput");
-      out.className = "panel-sub";
-      out.textContent = "Asking the host…";
-      try {
-        const { latency_ms, snapshot } = await api.probeNode(url.value.trim());
-        out.className = "c-green";
-        out.textContent = `Answered in ${latency_ms} ms: ${snapshot.hostname}, ${snapshot.cpu.model}, ${count(snapshot.gpus.length, "GPU")}`;
-        const name = form.elements.namedItem("name") as HTMLInputElement;
-        name.value ||= snapshot.hostname;
-      } catch (e) {
-        out.className = "c-red";
-        out.textContent = errorText(e);
-      }
-    },
     editNode: (el) => editNode(nodeOf(el)),
     toggleNode: async (el) => {
       const node = nodeOf(el);
@@ -445,11 +425,9 @@ export const settings: View = {
       toast("Email settings saved");
     },
     addNode: async (form) => {
-      const name = field(form, "name").trim();
-      await api.addNode({ name, url: field(form, "url").trim() });
+      await addHost(form);
       form.reset();
       byId("probeOutput").textContent = "";
-      toast(`${name} is added`);
       await refresh();
     },
   },

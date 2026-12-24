@@ -44,10 +44,14 @@ export const api = {
   logout: () => post<unknown>("auth/logout"),
   changePassword: (req: wire.ChangePasswordRequest) => post<void>("auth/password", req),
 
+  health: () => get<wire.MonitorHealth>("health"),
   summary: () => get<wire.FleetSummary>("summary"),
   gpus: async () => (await get<wire.GpuList>("gpus")).gpus,
   disks: async () => (await get<wire.DiskList>("disks")).hosts,
   alerts: async () => (await get<wire.AlertList>("alerts?state=all&limit=200")).alerts,
+  host: (host: string) => get<wire.HostDetail>(`hosts/${enc(host)}`),
+  pastAlerts: async (host: string) =>
+    (await get<wire.AlertList>(`alerts?state=resolved&limit=50&host=${enc(host)}`)).alerts,
   history: (
     host: string,
     metric: string,

@@ -1,0 +1,154 @@
+/** The charts: what each one shows, and how its history is loaded. */
+import { api } from "./api";
+import { drawChart, type ChartData } from "./charts";
+import { diskSources, fullness } from "./disks";
+import { byId } from "./dom";
+import type { FleetGpuEntry, HostDisks, HostRollup, ThresholdPair } from "./protocol.gen";
+import { policyOf, visibleDisks, visibleGpus, visibleHosts, type LevelKey } from "./readings";
+import { windowSeconds, type Series } from "./series";
+import { state } from "./state";
+
+const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; limit?: LevelKey }> = {
+  cpu_temp_c: { short: "CPU", of: "host", limit: "cpu_temp" },
+  gpu_temp_c: { short: "GPU", of: "gpu", limit: "gpu_temp" },
+  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", limit: "gpu_hotspot_temp" },
+  cpu_pct: { short: "CPU", of: "host", limit: "cpu_usage_pct" },
+  mem_pct: { short: "RAM", of: "host", limit: "memory_usage_pct" },
+  gpu_util_pct: { short: "GPU", of: "gpu" },
+  gpu_vram_pct: { short: "VRAM", of: "gpu", limit: "gpu_vram_pct" },
+  gpu_power_watts: { short: "GPU", of: "gpu" },
+  // Without limits: when a disk counts as full depends on its size.
+  disk_used_pct: { short: "disk", of: "disk" },
+  disk_inodes_pct: { short: "inodes", of: "disk" },
+  nvme_temp_c: { short: "NVMe", of: "disk", limit: "nvme_temp" },
+};
+
+export const CHARTS: Record<
+  string,
+  { label: string; metrics: string[]; unit: string; range: [number, number]; format?: ChartData["format"] }
+> = {
+  temperature: { label: "CPU and GPU temperature", metrics: ["cpu_temp_c", "gpu_temp_c"], unit: "°C", range: [20, 100] },
+  cpu_temp: { label: "CPU temperature", metrics: ["cpu_temp_c"], unit: "°C", range: [20, 100] },
+  gpu_temp: { label: "GPU temperature", metrics: ["gpu_temp_c"], unit: "°C", range: [20, 100] },
+  gpu_temps: { label: "GPU temperature", metrics: ["gpu_temp_c", "gpu_hotspot_temp_c"], unit: "°C", range: [20, 100] },
+  hotspot: { label: "GPU hotspot temperature", metrics: ["gpu_hotspot_temp_c"], unit: "°C", range: [20, 100] },
+  gpu_use: { label: "GPU use", metrics: ["gpu_util_pct"], unit: "%", range: [0, 100] },
+  vram: { label: "GPU memory use", metrics: ["gpu_vram_pct"], unit: "%", range: [0, 100] },
+  cpu_use: { label: "CPU use", metrics: ["cpu_pct"], unit: "%", range: [0, 100] },
+  memory: { label: "Memory use", metrics: ["mem_pct"], unit: "%", range: [0, 100] },
+  disk: { label: "Disk space used", metrics: ["disk_used_pct"], unit: "%", range: [0, 100], format: fullness },
+  inodes: { label: "Disk inodes used", metrics: ["disk_inodes_pct"], unit: "%", range: [0, 100] },
+  nvme_temp: { label: "NVMe temperature", metrics: ["nvme_temp_c"], unit: "°C", range: [20, 100] },
+  power: { label: "GPU power", metrics: ["gpu_power_watts"], unit: " W", range: [0, 100] },
+};
+
+const POINTS = 90;
+
+/** A place for a chart, with what it shows now. */
+export interface Slot {
+  id: string;
+  chosen: string;
+  loaded: string;
+  loadedAt: number;
+  data: ChartData | null;
+}
+
+export const newSlot = (id: string, chosen: string): Slot => ({ id, chosen, loaded: "", loadedAt: 0, data: null });
+
+export function drawSlots(slots: Slot[]): void {
+  for (const slot of slots) if (slot.data) drawChart(byId(slot.id), slot.data);
+}
+
+interface Source {
+  key: string;
+  label: string;
+  host: string;
+  metric: string;
+  gpu?: number;
+  /** Id of a file system or drive. */
+  disk?: string;
+}
+
+function sources(
+  metrics: string[],
+  gpus: FleetGpuEntry[],
+  disks: HostDisks[],
+  hosts: HostRollup[]
+): Source[] {
+  return hosts.flatMap(({ host }) =>
+    metrics.flatMap((metric): Source[] => {
+      const { short, of } = METRICS[metric];
+      if (of === "disk") return diskSources(disks.filter((d) => d.host === host), metric);
+      if (of === "host") return [{ key: `${host}/${metric}`, label: `${host} ${short}`, host, metric }];
+      return gpus
+        .filter((g) => g.host === host)
+        .map(({ index }) => ({
+          key: `${host}/${metric}/${index}`,
+          label: `${host} ${short} ${index}`,
+          host,
+          metric,
+          gpu: index,
+        }));
+    })
+  );
+}
+
+/** Whether the open host has anything that this chart shows. */
+export function hasSource(chart: string): boolean {
+  return sources(CHARTS[chart].metrics, visibleGpus(), visibleDisks(), visibleHosts()).length > 0;
+}
+
+/** The limits that apply to what a chart shows, for accounts that may see them. */
+function limits(metrics: string[]): (ChartData["limits"][number] & { metric: string })[] {
+  const policy = policyOf(state.host);
+  if (!policy) return [];
+  return metrics.flatMap((metric) => {
+    const { limit, short } = METRICS[metric];
+    const pair: ThresholdPair | undefined = limit && policy[limit];
+    if (!pair?.enabled) return [];
+    if (metrics.length > 1) return [{ metric, label: `${short} critical`, value: pair.crit }];
+    return [
+      { metric, label: "Critical", value: pair.crit },
+      { metric, label: "Warning", value: pair.warn },
+    ];
+  });
+}
+
+export async function loadChart(slot: Slot): Promise<void> {
+  const { summary } = state;
+  if (!summary) return;
+  const { metrics, unit, range, format } = CHARTS[slot.chosen];
+  const wanted = sources(metrics, visibleGpus(), state.disks, visibleHosts());
+  // On its own page, a host has the colours for itself and its name goes without saying.
+  const { host } = state;
+  const all = host === null ? sources(metrics, state.gpus, state.disks, summary.hosts) : wanted;
+  const label = (s: Source) => (host === null ? s.label : s.label.slice(host.length + 1));
+  const windowSec = windowSeconds(state.window);
+  const what = JSON.stringify([slot.chosen, state.window, wanted.map((s) => s.key), limits(metrics)]);
+  // A new point appears once per bucket, so asking more often shows nothing new.
+  const fresh = Date.now() - slot.loadedAt < Math.max(10, windowSec / POINTS) * 1000;
+  if (slot.loaded === what && fresh) return;
+
+  const results = await Promise.allSettled(
+    wanted.map(async (s): Promise<Series> => {
+      const h = await api.history(s.host, s.metric, state.window, POINTS, s);
+      return { key: s.key, label: label(s), bucketSec: h.bucket_sec, points: h.points };
+    })
+  );
+  const series = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const measured = metrics.filter((m) => wanted.some((s) => s.metric === m && series.some((x) => x.key === s.key && x.points.length > 0)));
+  slot.data = {
+    allKeys: all.map((s) => s.key),
+    series,
+    unit,
+    range,
+    format,
+    // The limit of something this machine does not measure would only confuse.
+    limits: limits(metrics).filter(({ metric }) => measured.includes(metric)),
+    windowSec,
+    end: new Date(summary.generated_at),
+    incomplete: results.some((r) => r.status === "rejected"),
+  };
+  slot.loaded = what;
+  slot.loadedAt = Date.now();
+}

@@ -1,0 +1,227 @@
+import { api } from "../api";
+import { chartHolder } from "../charts";
+import { fullest, fullness, shortened, size } from "../disks";
+import { html, type Html } from "../dom";
+import { hostChoice, periodChoice } from "../filters";
+import { count, duration, gib, isReporting, readingAge, statusPill } from "../format";
+import { CHARTS, drawSlots, hasSource, loadChart, newSlot, type Slot } from "../history";
+import type { AlertEvent, HostDetail, HostRollup } from "../protocol.gen";
+import {
+  alarmList,
+  amount,
+  card,
+  diskTable,
+  driveTable,
+  gpuName,
+  gpuTable,
+  severity,
+  visibleDisks,
+  visibleGpus,
+} from "../readings";
+import { state } from "../state";
+import type { View } from "../view";
+import { pastAlerts } from "./alerts";
+
+/** The charts of each part. A part shows those that this host has readings for. */
+const PARTS = {
+  processor: ["cpu_temp", "cpu_use", "memory"],
+  gpu: ["gpu_temps", "gpu_use", "vram", "power"],
+  disk: ["disk", "nvme_temp", "inodes"],
+};
+
+/** What only this page needs, for the host it belongs to. */
+interface Loaded {
+  host: string | null;
+  detail: HostDetail | null;
+  past: AlertEvent[] | null;
+  slots: Map<string, Slot>;
+}
+
+const nothing = (host: string | null): Loaded => ({ host, detail: null, past: null, slots: new Map() });
+let loaded = nothing(null);
+
+/** Never what was loaded for the host that was open before. */
+function current(): Loaded {
+  if (loaded.host !== state.host) loaded = nothing(state.host);
+  return loaded;
+}
+
+const rollup = (): HostRollup | undefined => state.summary?.hosts.find((h) => h.host === state.host);
+
+function slotsOf(part: keyof typeof PARTS): Slot[] {
+  const { slots } = current();
+  // Some file systems, such as Btrfs, have no inodes to run out of.
+  const inodes = visibleDisks().some((d) => d.filesystems?.items.some((f) => f.inodes_used_pct != null));
+  return PARTS[part]
+    .filter((chart) => hasSource(chart) && (chart !== "inodes" || inodes))
+    .map((chart) => {
+      const slot = slots.get(chart) ?? newSlot(`host-${chart}`, chart);
+      slots.set(chart, slot);
+      return slot;
+    });
+}
+
+const allSlots = () => (Object.keys(PARTS) as (keyof typeof PARTS)[]).flatMap(slotsOf);
+
+const charts = (part: keyof typeof PARTS) => (): Html => html`${slotsOf(part).map(
+  (slot) => html`<section class="panel">
+    <div class="panel-header"><h3 class="panel-title">${CHARTS[slot.chosen].label}</h3></div>
+    ${chartHolder(slot.id)}
+  </section>`
+)}`;
+
+function filters(): Html {
+  return html`<div class="vars-bar"><div class="vars-group-row">
+    ${hostChoice()}
+    ${periodChoice()}
+    <span class="note">Readings are kept for ${count(state.historyDays, "day")}.</span>
+  </div></div>`;
+}
+
+function cards(): Html {
+  const host = rollup();
+  if (!host) return html``;
+  const live = isReporting(host.status);
+  const snapshot = current().detail?.snapshot;
+  const none = "No current reading";
+  const value = (v: number | null | undefined, text: (v: number) => string) => (live && v != null ? text(v) : "—");
+  const at = (kind: Parameters<typeof severity>[1], v?: number | null) => (live ? severity(host.host, kind, v) : null);
+
+  const gpu = visibleGpus()
+    .filter((g) => live && g.temp_c != null)
+    .sort((a, b) => b.temp_c! - a.temp_c!)[0];
+  const disk = live ? fullest(visibleDisks(), state.summary?.anomalies ?? []) : undefined;
+  const alarms = state.summary?.anomalies.filter((a) => a.host === host.host) ?? [];
+  const active = alarms.filter((a) => !a.silenced);
+  const worst = active.some((a) => a.severity === "critical") ? "critical" : active.length ? "warning" : null;
+
+  return html`<section class="kpi-grid">
+    ${card(
+      "CPU temperature",
+      at("cpu_temp", host.cpu_temp_c),
+      value(host.cpu_temp_c, (v) => `${v.toFixed(1)} °C`),
+      live && host.cpu_temp_c != null ? host.cpu_model ?? "" : none
+    )}
+    ${card(
+      "CPU use",
+      at("cpu_usage", host.cpu_pct),
+      value(host.cpu_pct, (v) => `${v.toFixed(0)}%`),
+      live && snapshot ? count(snapshot.cpu.logical_cores, "thread") : none
+    )}
+    ${card(
+      "Memory",
+      at("memory_usage", host.mem_pct),
+      value(host.mem_pct, (v) => `${v.toFixed(0)}%`),
+      (live && amount(host.mem_used_bytes, host.mem_total_bytes)) || none
+    )}
+    ${card(
+      "Hottest GPU",
+      gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpuName(gpu)),
+      gpu ? `${gpu.temp_c!.toFixed(1)} °C` : "—",
+      gpu ? gpuName(gpu) : host.gpu_count ? none : "No GPUs"
+    )}
+    ${card(
+      "Fullest disk",
+      disk?.level,
+      disk ? fullness(disk.disk.used_pct!) : "—",
+      disk ? `${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : none
+    )}
+    ${card("Active alarms", worst, String(active.length), count(alarms.length - active.length, "silenced alarm"))}
+  </section>`;
+}
+
+function about(): Html {
+  const host = rollup();
+  if (!host) return html``;
+  const snapshot = current().detail?.snapshot;
+  const facts: [name: string, value: Html | string | false | null | undefined][] = [
+    ["Status", html`${statusPill(host.status)} ${readingAge(host)}`],
+    ["Problem", !isReporting(host.status) && host.status !== "disabled" && host.last_error],
+    ["Address", host.url],
+    ["System", snapshot && `${snapshot.os_pretty}, Linux ${snapshot.kernel}`],
+    ["Running for", snapshot && duration(snapshot.uptime_sec)],
+    ["Processor", host.cpu_model],
+    ["Memory", host.mem_total_bytes ? gib(host.mem_total_bytes) : null],
+    ["seebeck-node", snapshot && `Version ${snapshot.node_version}`],
+    ...(snapshot?.sensor_errors ?? []).map((e): [string, string] => ["Sensor error", `${e.component}: ${e.message}`]),
+    ...(snapshot?.unsupported ?? []).map((u): [string, string] => ["Not available", `${u.reading}: ${u.reason}`]),
+  ];
+  return html`<dl class="facts">
+    ${facts.map(([name, value]) => value && html`<dt>${name}</dt><dd>${value}</dd>`)}
+  </dl>`;
+}
+
+function sensors(): Html {
+  const list = current().detail?.snapshot?.cpu.sensors ?? [];
+  if (list.length === 0) return html`<div class="empty-state">No other temperature sensors.</div>`;
+  const degrees = (v?: number | null) => (v == null ? html`<span class="note">—</span>` : `${v.toFixed(1)} °C`);
+  return html`<table>
+    <thead><tr><th>Sensor</th><th>Temperature</th><th>Highest allowed</th></tr></thead>
+    <tbody>${list.map(
+      (s) => html`<tr><td>${s.chip} <span class="note">${s.label}</span></td>
+        <td>${degrees(s.temp_c)}</td><td>${degrees(s.crit_c ?? s.high_c)}</td></tr>`
+    )}</tbody>
+  </table>`;
+}
+
+const panel = (title: string, live: string) => html`<section class="panel">
+  <div class="panel-header"><h3 class="panel-title">${title}</h3></div>
+  <div class="table-wrap" data-live="${live}"></div>
+</section>`;
+
+export const hostPage: View = {
+  get title() {
+    return state.host ?? "Host";
+  },
+  showsFleet: true,
+  frame: () => {
+    if (state.summary && !rollup()) {
+      return html`<div data-live="filters"></div><div class="content"><div class="panel"><div class="empty-state">
+        There is no host named <strong>${state.host}</strong>. It may have been renamed or deleted.
+      </div></div></div>`;
+    }
+    return html`<div data-live="filters"></div>
+      <div class="content">
+        <div data-live="cards"></div>
+        <div class="chart-grid">${panel("This machine", "about")}${panel("Active alarms", "alarms")}</div>
+        <h2 class="part-title">Processor and memory</h2>
+        <div class="chart-grid" data-live="processorCharts"></div>
+        <h2 class="part-title">GPUs</h2>
+        ${panel("Now", "gpus")}
+        <div class="chart-grid" data-live="gpuCharts"></div>
+        <h2 class="part-title">Disks</h2>
+        ${panel("Local disks now", "disks")}
+        ${panel("NVMe drives now", "drives")}
+        <div class="chart-grid" data-live="diskCharts"></div>
+        <h2 class="part-title">More</h2>
+        ${panel("Temperature sensors", "sensors")}
+        ${panel("Past alerts", "past")}
+      </div>`;
+  },
+  live: {
+    filters,
+    cards,
+    about,
+    alarms: () => alarmList(),
+    processorCharts: charts("processor"),
+    gpus: gpuTable,
+    gpuCharts: charts("gpu"),
+    disks: diskTable,
+    drives: driveTable,
+    diskCharts: charts("disk"),
+    sensors,
+    past: () => {
+      const { past } = current();
+      return past ? pastAlerts(past) : html`<div class="empty-state">Loading…</div>`;
+    },
+  },
+  load: async () => {
+    const here = current();
+    if (here.host === null || !rollup()) return;
+    [here.detail, here.past] = await Promise.all([api.host(here.host), api.pastAlerts(here.host)]);
+    await Promise.all(allSlots().map(loadChart));
+  },
+  drawn: () => {
+    if (rollup()) drawSlots(allSlots());
+  },
+};

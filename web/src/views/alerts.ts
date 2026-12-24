@@ -4,6 +4,7 @@ import { field } from "../dialog";
 import { html, toast, type Html } from "../dom";
 import { count, dateTime, duration, KIND_LABELS, RESOLUTION_LABELS } from "../format";
 import type { AlertConditionKind, AlertEvent } from "../protocol.gen";
+import { hostLink } from "../readings";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -24,7 +25,7 @@ function firing(): Html {
           <td>${severityPill(a.severity)}
             ${a.silenced && html`<span class="pill muted">Silenced</span>`}
             ${a.no_data && html`<span class="pill muted">No current reading</span>`}</td>
-          <td><strong>${a.host}</strong></td>
+          <td>${hostLink(a.host, `firing-${a.kind}-${a.device_id ?? ""}`)}</td>
           <td>${KIND_LABELS[a.kind]}</td>
           <td class="wrap">${a.message}</td>
           <td class="note">${dateTime(a.since)}</td>
@@ -55,16 +56,21 @@ function silences(): Html {
 
 function history(): Html {
   if (!state.alerts) return html`<div class="empty-state">Loading…</div>`;
-  const past = state.alerts.filter((a) => a.state === "resolved");
+  return pastAlerts(state.alerts.filter((a) => a.state === "resolved"));
+}
+
+/** Alerts that have ended. The page of a host leaves its name out. */
+export function pastAlerts(past: AlertEvent[]): Html {
   if (past.length === 0) return html`<div class="empty-state">No past alerts.</div>`;
+  const everyHost = state.host === null;
   return html`<table>
-    <thead><tr><th>Severity</th><th>Host</th><th>Condition</th><th>Message</th><th>Started</th><th>Lasted</th><th>Ended because</th></tr></thead>
+    <thead><tr><th>Severity</th>${everyHost && html`<th>Host</th>`}<th>Condition</th><th>Message</th><th>Started</th><th>Lasted</th><th>Ended because</th></tr></thead>
     <tbody>
       ${past.map((a) => {
         const lasted = a.resolved_at && (Date.parse(a.resolved_at) - Date.parse(a.started_at)) / 1000;
         return html`<tr>
           <td>${severityPill(a.severity)}</td>
-          <td><strong>${a.host}</strong></td>
+          ${everyHost && html`<td>${hostLink(a.host, `past-${a.id}`)}</td>`}
           <td>${KIND_LABELS[a.kind]}</td>
           <td class="wrap">${a.message}</td>
           <td class="note">${dateTime(a.started_at)}</td>

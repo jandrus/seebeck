@@ -1,8 +1,9 @@
 import "./styles.css";
 import { changePassword, signIn } from "./account";
 import { api, ApiError } from "./api";
-import { currentView, keepFresh, readAddress, refresh, showView } from "./app";
+import { currentView, followAddress, keepFresh, openHost, redrawView, refresh, showView } from "./app";
 import { errorText, forget, toast } from "./dom";
+import { openAddHost, probe } from "./hosts";
 import { state, type ViewId } from "./state";
 import type { Action } from "./view";
 
@@ -17,6 +18,20 @@ const actions: Record<string, Action> = {
     location.assign("/");
   },
   changePassword,
+  addHost: openAddHost,
+  probe,
+  host: (el) => openHost((el instanceof HTMLSelectElement ? el.value : el.dataset.host) || null),
+  openAlerts: () => showView("alerts"),
+  mute: async (el) => {
+    const host = el.dataset.host!;
+    await api.createSilence({ host, reason: "Muted from the dashboard", duration_minutes: 60 });
+    toast(`${host} is muted for 1 hour`);
+    await refresh();
+  },
+  window: (el) => {
+    state.window = (el as HTMLSelectElement).value;
+    return refresh();
+  },
   refresh,
   refreshEvery: (el) => {
     state.refreshSec = Number((el as HTMLSelectElement).value);
@@ -40,7 +55,14 @@ function handle(event: Event, attribute: "action" | "change"): void {
   const el = (event.target as Element).closest<HTMLElement>(`[data-${attribute}]`);
   const name = el?.dataset[attribute];
   const action = name && (actions[name] ?? currentView().actions?.[name]);
-  if (el && action) void run(el, () => action(el));
+  if (!el || !action) return;
+  if (el instanceof HTMLAnchorElement) {
+    // The browser opens a new tab or window by itself.
+    const { ctrlKey, metaKey, shiftKey } = event as MouseEvent;
+    if (ctrlKey || metaKey || shiftKey) return;
+    event.preventDefault();
+  }
+  void run(el, () => action(el));
 }
 
 document.addEventListener("click", (e) => handle(e, "action"));
@@ -57,12 +79,14 @@ document.addEventListener("submit", (event) => {
   });
 });
 window.addEventListener("popstate", () => {
-  readAddress();
+  followAddress();
+  // Drawn at once with what is known, so that the browser can return to where it was.
+  redrawView();
   void refresh();
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void keepFresh();
 });
 
-readAddress();
+followAddress();
 void keepFresh();
