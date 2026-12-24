@@ -73,7 +73,7 @@ A large disk is not reported while much space is left on it: at first, the warni
 
 ### What happened before, and on your phone
 
-Choose a period from 15 minutes to 7 days, one machine, or one GPU vendor. The page fits a phone too. Readings are kept for 30 days, unless you choose another time.
+Choose a period from 15 minutes to 30 days, or one GPU vendor. Click a machine to open its own page, with all its readings, their history and its past alerts. The page fits a phone too. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
 
 <p align="center">
   <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
@@ -167,7 +167,7 @@ cargo build --release --workspace
 ./target/release/seebeck serve --db ./seebeck.db --bind 127.0.0.1:8080
 ```
 
-**4. Open <http://127.0.0.1:8080>.** The monitor has printed a one-time **setup code** in its terminal. Enter it to create your administrator account. Then open **Settings → Hosts** and add `http://127.0.0.1:9110`.
+**4. Open <http://127.0.0.1:8080>.** The monitor has printed a one-time **setup code** in its terminal. Enter it to create your administrator account. Then choose **Add host** on the dashboard and enter `http://127.0.0.1:9110`.
 
 To stop, press <kbd>Ctrl</kbd>+<kbd>C</kbd> in both terminals. To remove the trial, delete all files whose names start with `seebeck.db`.
 
@@ -217,12 +217,13 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 
 | Part | State |
 |---|---|
-| Linux x86-64 with one NVIDIA GPU | **Tested** on a real machine |
+| Linux x86-64 with one or several NVIDIA GPUs | **Tested** on real machines |
+| AMD GPUs, also next to NVIDIA cards | Plausible readings on two real machines, with a Radeon RX 5000 card and with the graphics part of a Ryzen processor. Their alerts were tested only with simulated machines |
 | Local disks | **Tested** with ext4 and FAT on one real NVMe drive, beside mounted NFS shares, which it left alone |
 | Btrfs, XFS, F2FS, exFAT, NTFS, LVM, LUKS, RAID, SATA and USB disks, a pulled drive, a dead NFS server | **Tested** in a virtual machine with the installed services, not yet on real disks |
 | RAID cards, SAS, SD cards, iSCSI, Fibre Channel | Built in, tested only with prepared system files |
-| Several machines together | Tested with simulated machines |
-| AMD GPUs, several GPUs in one machine, ARM64 | Built in, **not yet tested on real hardware** |
+| Several machines together | Tested with simulated machines. Four real ones have just started |
+| ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
 | Telegram | Built in, no real message sent yet |
 | Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
@@ -248,4 +249,4 @@ Where two different metals meet, a difference in temperature produces a small vo
 
 Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library. [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) lists the components built into it, with their licenses.
 
-You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license.
+You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license. The **Source** link on the web page is there for that. In a changed version, set its address in `web/src/source.ts`, and `repository` in `Cargo.toml`, to your own.

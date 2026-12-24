@@ -521,6 +521,8 @@ export interface MetricHistoryResponse {
 export interface MonitorHealth {
   alerts_firing: number;
   db_size_bytes: number;
+  /** How many days of readings are kept. */
+  history_days: number;
   hosts_configured: number;
   hosts_online: number;
   last_poll_completed_at?: string | null;

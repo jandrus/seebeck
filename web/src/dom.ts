@@ -32,7 +32,8 @@ const shown = new WeakMap<Element, string>();
  * Shows `content` in `el` if it changed.
  *
  * Text being selected in it is left alone until the selection is gone, and keyboard
- * focus returns to the element with the same `data-key`.
+ * focus returns to the element with the same `data-key`. The page never scrolls to it:
+ * whoever clicked something may be reading further down by now.
  */
 export function show(el: HTMLElement, content: Html): void {
   if (shown.get(el) === content.text) return;
@@ -43,7 +44,7 @@ export function show(el: HTMLElement, content: Html): void {
   const key = el.contains(active) && active instanceof HTMLElement ? active.dataset.key : undefined;
   el.innerHTML = content.text;
   shown.set(el, content.text);
-  if (key) el.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  if (key) el.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
 /**

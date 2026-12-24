@@ -133,58 +133,82 @@ impl Storage {
             args.push(id.to_string().into());
         }
 
+        // One pass over the rows. A month of one metric is a quarter of a million of them.
         let conn = self.reader();
-        let (samples, min, avg, max): (u64, Option<f64>, Option<f64>, Option<f64>) = conn
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*), CAST(MIN({col}) AS REAL), AVG({col}), CAST(MAX({col}) AS REAL)
-                     FROM {table} WHERE {filter}"
-                ),
-                params_from_iter(&args),
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-        let rank = (samples as f64 * 0.95).ceil() as u64;
-        let p95: Option<f64> = conn
-            .query_row(
-                &format!(
-                    "SELECT CAST({col} AS REAL) FROM {table} WHERE {filter}
-                     ORDER BY {col} LIMIT 1 OFFSET {}",
-                    rank.saturating_sub(1)
-                ),
-                params_from_iter(&args),
-                |r| r.get(0),
-            )
-            .optional()?;
-
         let mut stmt = conn.prepare(&format!(
-            "SELECT CAST(AVG(ts) AS INTEGER), AVG({col}), CAST(MIN({col}) AS REAL),
-                    CAST(MAX({col}) AS REAL)
-             FROM {table} WHERE {filter}
-             GROUP BY (ts - ?2) / {} ORDER BY 1",
-            bucket_sec.max(1)
+            "SELECT ts, CAST({col} AS REAL) FROM {table} WHERE {filter} ORDER BY ts"
         ))?;
-        let rows = stmt.query_map(params_from_iter(&args), |r| {
-            Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
+        let mut rows = stmt.query(params_from_iter(&args))?;
+        let mut values = Vec::new();
         let mut points = Vec::new();
-        for row in rows {
-            let (ts, value, min, max): (i64, f64, f64, f64) = row?;
-            if let Ok(ts) = Timestamp::from_second(ts) {
-                points.push(HistoryPoint {
-                    ts,
-                    value: round1(value),
-                    min,
-                    max,
-                });
+        let mut bucket: Option<(i64, Bucket)> = None;
+        while let Some(row) = rows.next()? {
+            let (ts, value): (i64, f64) = (row.get(0)?, row.get(1)?);
+            values.push(value);
+            let number = (ts - since_ts) / bucket_sec.max(1) as i64;
+            match &mut bucket {
+                Some((n, b)) if *n == number => b.add(ts, value),
+                _ => {
+                    let full = bucket.replace((number, Bucket::new(ts, value)));
+                    points.extend(full.and_then(|(_, b)| b.point()));
+                }
             }
         }
+        points.extend(bucket.and_then(|(_, b)| b.point()));
+
+        let samples = values.len();
+        let avg = (samples > 0).then(|| round1(values.iter().sum::<f64>() / samples as f64));
+        let rank = (samples as f64 * 0.95).ceil() as usize;
+        let p95 = (samples > 0).then(|| {
+            let (_, value, _) =
+                values.select_nth_unstable_by(rank.saturating_sub(1), f64::total_cmp);
+            *value
+        });
         Ok(Series {
             points,
-            samples,
-            min,
-            avg: avg.map(round1),
+            samples: samples as u64,
+            min: values.iter().copied().reduce(f64::min),
+            avg,
             p95,
-            max,
+            max: values.iter().copied().reduce(f64::max),
+        })
+    }
+}
+
+/// The readings that become one point.
+struct Bucket {
+    count: i64,
+    ts_sum: i64,
+    sum: f64,
+    min: f64,
+    max: f64,
+}
+
+impl Bucket {
+    fn new(ts: i64, value: f64) -> Self {
+        Self {
+            count: 1,
+            ts_sum: ts,
+            sum: value,
+            min: value,
+            max: value,
+        }
+    }
+
+    fn add(&mut self, ts: i64, value: f64) {
+        self.count += 1;
+        self.ts_sum += ts;
+        self.sum += value;
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+    }
+
+    fn point(self) -> Option<HistoryPoint> {
+        Some(HistoryPoint {
+            ts: Timestamp::from_second(self.ts_sum / self.count).ok()?,
+            value: round1(self.sum / self.count as f64),
+            min: self.min,
+            max: self.max,
         })
     }
 }

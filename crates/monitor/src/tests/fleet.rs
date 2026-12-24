@@ -212,6 +212,12 @@ async fn each_node_is_polled_at_its_own_interval() {
     assert_eq!(host(&b, "slow"), HostStatus::Online);
 }
 
+#[tokio::test]
+async fn the_page_can_ask_how_long_history_is_kept() {
+    let b = healthy().await;
+    assert_eq!(b.core.health().history_days, 30);
+}
+
 // SB-19
 #[tokio::test]
 async fn a_short_spike_shows_in_the_history() {

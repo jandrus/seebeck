@@ -1,60 +1,60 @@
 import { requireAccount } from "./account";
+import { addressOf, readAddress } from "./address";
 import { api, ApiError } from "./api";
 import { byId, errorText, flag, html, show, type Html } from "./dom";
 import { duration } from "./format";
+import { SOURCE_URL } from "./source";
 import { can, hasAccess, mayView, state, type ViewId } from "./state";
 import type { View } from "./view";
 import { agents } from "./views/agents";
 import { alerts } from "./views/alerts";
 import { dashboard } from "./views/dashboard";
+import { hostPage } from "./views/host";
 import { openTab, settings, type SettingsTab } from "./views/settings";
 import { usersView } from "./views/users";
 
-export const VIEWS: Record<ViewId, View> = { dashboard, alerts, settings, users: usersView, agents };
+export const VIEWS: Record<ViewId, View> = { dashboard, host: hostPage, alerts, settings, users: usersView, agents };
 
 export const currentView = (): View => VIEWS[state.view];
 
 // ---- Address bar ---------------------------------------------------------
 
-export function readAddress(): void {
-  const query = new URLSearchParams(location.search);
-  const view = query.get("view") ?? "dashboard";
-  state.view = view in VIEWS ? (view as ViewId) : "dashboard";
-  // Telegram messages link to /?host=name.
-  state.host = query.get("host");
+/** Opens the page that the address bar names. */
+export function followAddress(): void {
+  Object.assign(state, readAddress(location.search));
 }
 
-function writeAddress(): void {
-  const query = new URLSearchParams();
-  if (state.view !== "dashboard") query.set("view", state.view);
-  if (state.host !== null) query.set("host", state.host);
-  history.pushState(null, "", query.size ? `/?${query}` : "/");
-}
-
-export async function showView(view: ViewId, tab?: SettingsTab): Promise<void> {
-  if (tab) openTab(tab);
-  state.view = view;
-  writeAddress();
+function go(view: ViewId, host: string | null): Promise<void> {
+  Object.assign(state, { view, host });
+  history.pushState(null, "", addressOf(view, host));
   redrawView();
-  await refresh();
+  scrollTo(0, 0);
+  return refresh();
 }
 
-export function chooseHost(host: string | null): Promise<void> {
-  state.host = host;
-  writeAddress();
-  return refresh();
+export function showView(view: ViewId, tab?: SettingsTab): Promise<void> {
+  if (tab) openTab(tab);
+  return go(view, null);
+}
+
+/** Opens the page of a host, or the dashboard for null. */
+export function openHost(host: string | null): Promise<void> {
+  return go(host === null ? "dashboard" : "host", host);
 }
 
 // ---- Drawing -------------------------------------------------------------
 
 /** What the frame on the page was drawn for. Another account may see other forms. */
-let drawn = { view: "", audience: "", signedIn: false };
+let drawn = { place: "", audience: "", signedIn: false };
 
 function audience(): string {
   const user = state.auth?.user;
   if (!hasAccess()) return "nobody";
   return user ? `${user.id} ${user.role} ${JSON.stringify(user.permissions)}` : "anonymous";
 }
+
+/** The page that is open. A host that is added or deleted needs another frame. */
+const place = () => JSON.stringify([state.view, state.host, state.summary?.hosts.some((h) => h.host === state.host)]);
 
 const mayOpen = (view: View) => hasAccess() && (mayView() || !view.showsFleet);
 
@@ -68,7 +68,7 @@ function frame(): Html {
 
 /** Draws the whole view again. Only call this when nothing typed can be lost. */
 export function redrawView(): void {
-  drawn = { view: state.view, audience: audience(), signedIn: !!state.auth?.user };
+  drawn = { place: place(), audience: audience(), signedIn: !!state.auth?.user };
   byId("view").innerHTML = frame().text;
   document.title = `${currentView().title} · Seebeck`;
   draw();
@@ -86,7 +86,8 @@ function draw(): void {
   if (mayOpen(view)) view.drawn?.();
 }
 
-const ICONS: Record<ViewId, [label: string, icon: Html]> = {
+/** The page of a host has no button here. It belongs to the dashboard. */
+const ICONS: Record<Exclude<ViewId, "host">, [label: string, icon: Html]> = {
   dashboard: ["Dashboard", html`<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>`],
   alerts: ["Alerts and silences", html`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`],
   settings: ["Settings", html`<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="7" cy="18" r="2.2"/>`],
@@ -96,21 +97,23 @@ const ICONS: Record<ViewId, [label: string, icon: Html]> = {
 
 function rail(): Html {
   const firing = state.summary?.counts.firing_alerts ?? 0;
-  const views = (Object.keys(ICONS) as ViewId[]).filter((v) => v !== "users" || can("manage_users"));
+  const views = (Object.keys(ICONS) as (keyof typeof ICONS)[]).filter((v) => v !== "users" || can("manage_users"));
   return html`${views.map((id) => {
     const [label, icon] = ICONS[id];
-    const current = state.view === id;
+    const current = state.view === id || (state.view === "host" && id === "dashboard");
     return html`<button class="rail-btn ${current && "active"}" data-action="view" data-view="${id}" data-key="view-${id}"
-      title="${label}" aria-label="${label}" aria-current="${current ? "page" : "false"}">
+      title="${label}" aria-label="${label}" aria-current="${state.view === id ? "page" : "false"}">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${icon}</svg>
       ${id === "alerts" && firing > 0 && html`<span class="rail-badge">${firing}</span>`}
     </button>`;
-  })}`;
+  })}
+  <a class="source-link" href="${SOURCE_URL}" target="_blank" rel="noopener" data-key="source" title="Source code of Seebeck">Source</a>`;
 }
 
 function topbar(): Html {
   const user = state.auth?.user;
-  return html`<div class="breadcrumbs"><strong>Seebeck</strong><span>/</span><h1>${currentView().title}</h1></div>
+  return html`<div class="breadcrumbs"><strong>Seebeck</strong><span>/</span>
+    ${state.host !== null && html`<a class="link" href="/" data-action="view" data-view="dashboard" data-key="up">Dashboard</a><span>/</span>`}<h1>${currentView().title}</h1></div>
     <div class="topbar-right">
       <select class="ctrl" aria-label="Refresh" data-change="refreshEvery" data-key="refreshEvery">
         ${[5, 10, 30, 0].map((sec) => html`<option value="${sec}"${flag("selected", state.refreshSec === sec)}>${sec ? `↻ ${sec} s` : "Paused"}</option>`)}
@@ -141,9 +144,12 @@ function banner(): Html {
 
 // ---- Loading -------------------------------------------------------------
 
+const historyDays = api.health().then((h) => h.history_days, () => null);
+
 async function load(): Promise<void> {
   try {
     state.auth = await api.authStatus();
+    state.historyDays = (await historyDays) ?? state.historyDays;
     const view = mayView();
     [state.summary, state.gpus, state.disks, state.silences, state.settings] = await Promise.all([
       view ? api.summary() : null,
@@ -171,7 +177,7 @@ export function refresh(): Promise<void> {
     await load();
     // Losing the session must not throw away a half-filled form.
     const sessionLost = drawn.signedIn && !state.auth?.authenticated;
-    const sameFrame = drawn.view === state.view && (drawn.audience === audience() || sessionLost);
+    const sameFrame = drawn.place === place() && (drawn.audience === audience() || sessionLost);
     if (sameFrame) draw();
     else redrawView();
     void requireAccount();

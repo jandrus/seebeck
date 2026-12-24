@@ -56,3 +56,11 @@ export function windowSeconds(window: string): number {
   const unit = { m: 60, h: 3600, d: 86400 }[window.slice(-1)] ?? 0;
   return Number(window.slice(0, -1)) * unit;
 }
+
+/** The periods to choose from. None goes further back than readings are kept. */
+export function periods(historyDays: number): string[] {
+  // The monitor answers for at most 90 days.
+  const longest = Math.min(historyDays, 90);
+  const shorter = ["15m", "1h", "6h", "24h", "7d", "30d"].filter((w) => windowSeconds(w) < longest * 86400);
+  return [...shorter, longest === 1 ? "24h" : `${longest}d`];
+}

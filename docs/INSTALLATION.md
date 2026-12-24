@@ -10,6 +10,7 @@ Seebeck is **not released yet**. There are no published packages, so today you [
 - [Upgrade from v0.1.0](#upgrade-from-v010)
 - [Packages and the installer](#packages-and-the-installer)
 - [Settings files](#settings-files)
+- [How long readings are kept](#how-long-readings-are-kept)
 - [Check your build](#check-your-build)
 
 ## Add another machine
@@ -23,7 +24,7 @@ On the new machine, write a settings file that lets only your monitor read the n
 ./seebeck-node serve --config ./node.toml
 ```
 
-The node now listens on port 9110. If the machine has a firewall, let the monitor through to that TCP port. Then open **Settings → Hosts** on the web page, enter the address, such as `http://10.0.1.11:9110`, and choose **Test**, then **Add**.
+The node now listens on port 9110. If the machine has a firewall, let the monitor through to that TCP port. Then choose **Add host** on the dashboard, enter the address, such as `http://10.0.1.11:9110`, and choose **Test**, then **Add**. **Settings → Hosts** can do the same.
 
 ## Start Seebeck with the system
 
@@ -113,6 +114,8 @@ The files are in this source code:
 | Arch Linux, CachyOS | [`packaging/aur/`](../packaging/aur): `seebeck`, `seebeck-node-bin`, `seebeck-monitor-bin` | AUR |
 | Debian, Ubuntu | [`packaging/nfpm/`](../packaging/nfpm) | an APT repository signed with GPG (DEB822 format), published by the [release workflow](../.github/workflows/release.yml) |
 
+**A package you build yourself** with `makepkg` uses the compiler settings of your system. On CachyOS these say `target-cpu=native`, so the package may run only on processors like yours. On another machine the programs then stop with `status=4/ILL`. For such a package, set `RUSTFLAGS=""` in `/etc/makepkg.conf.d/rust.conf` and replace `-march=native` with `-march=x86-64` in `/etc/makepkg.conf`.
+
 After the release, [`scripts/install.sh`](../scripts/install.sh) will install the right package, ask a few questions and start the service:
 
 ```bash
@@ -146,6 +149,18 @@ Limits, alerts, machines and users are set on the web page and stored in the dat
 | Keeps ended alerts for | | 365 days (`alert_retention_days`) |
 
 The packaged files, with comments: [`node.toml`](../packaging/config/node.toml), [`monitor.toml`](../packaging/config/monitor.toml).
+
+## How long readings are kept
+
+30 days at first, and ended alerts for 365 days. To keep three months of readings, change one line in `/etc/seebeck/monitor.toml` and restart the monitor with `sudo systemctl restart seebeck-monitor`:
+
+```toml
+raw_retention_days = 90
+```
+
+Every value from 1 to 3650 is allowed. The web page offers the period you chose, but never more than 90 days at once. If you shorten the time, older readings are deleted.
+
+For 30 days, the database needs about 25 MB for each machine, and 35 MB more for each GPU in it.
 
 ## Check your build
 

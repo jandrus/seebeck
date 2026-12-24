@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { addressOf, readAddress } from "../src/address.ts";
 import { diskAlert, diskSources, fullest, fullness, shortened, size } from "../src/disks.ts";
 import { flag, html } from "../src/dom.ts";
 import {
@@ -12,7 +13,8 @@ import {
   policyDifferences,
   readPolicy,
 } from "../src/policy.ts";
-import { axisTicks, colorSlots, segments, windowSeconds } from "../src/series.ts";
+import { axisTicks, colorSlots, periods, segments, windowSeconds } from "../src/series.ts";
+import { SOURCE_URL } from "../src/source.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
 
@@ -171,4 +173,30 @@ test("lines of a disk chart are told apart by identity", () => {
   assert.deepEqual(used.map((s) => s.key), ["a/disk_used_pct/1", "a/disk_used_pct/2"]);
   assert.deepEqual(used.map((s) => s.disk), ["1", "2"]);
   assert.deepEqual(diskSources(hosts, "nvme_temp_c").map((s) => s.label), ["a nvme0"]);
+});
+
+test("the page offers the source code at the address of the repository", () => {
+  const cargo = readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8");
+  assert.equal(SOURCE_URL, /^repository = "(.+)"$/m.exec(cargo)?.[1]);
+});
+
+test("no period goes further back than readings are kept", () => {
+  assert.deepEqual(periods(30), ["15m", "1h", "6h", "24h", "7d", "30d"]);
+  assert.deepEqual(periods(1), ["15m", "1h", "6h", "24h"]);
+  assert.deepEqual(periods(45).slice(-2), ["30d", "45d"]);
+  // The monitor answers for at most 90 days.
+  assert.deepEqual(periods(365).slice(-2), ["30d", "90d"]);
+});
+
+test("a host has its own address, and alert messages link to it", () => {
+  assert.deepEqual(readAddress("?host=rig+%3C1%3E+%26+co"), { view: "host", host: "rig <1> & co" });
+  assert.deepEqual(readAddress(""), { view: "dashboard", host: null });
+  assert.deepEqual(readAddress("?view=alerts"), { view: "alerts", host: null });
+  for (const wrong of ["?view=nothing", "?view=toString", "?view=host", "?host="]) {
+    assert.deepEqual(readAddress(wrong), { view: "dashboard", host: null }, wrong);
+  }
+  for (const [view, host] of [["host", "rig <1> & co"], ["settings", null], ["dashboard", null]] as const) {
+    const address = addressOf(view, host);
+    assert.deepEqual(readAddress(new URL(address, "http://monitor").search), { view, host });
+  }
 });
