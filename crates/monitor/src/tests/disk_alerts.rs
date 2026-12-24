@@ -283,6 +283,9 @@ async fn a_disk_that_cannot_be_read_does_not_silence_the_others() {
 
 // ---------- Disks that are gone ----------
 
+/// What the button on the web page says, and where it is.
+const BUTTON: &str = "choose Accept hardware for this host under Settings → Hosts";
+
 #[tokio::test]
 async fn a_drive_that_disappears_is_missing_hardware() {
     let b = quick();
@@ -301,6 +304,7 @@ async fn a_drive_that_disappears_is_missing_hardware() {
             .message
             .starts_with("NVMe nvme1 (Fast SSD) is missing from rig-01.")
     );
+    assert!(alert.message.contains(BUTTON), "{}", alert.message);
     assert_eq!(
         b.run("rig-01", 10, both()).await,
         [Change::Closed(Kind::HardwareDropped, Recovered)]
@@ -331,6 +335,7 @@ async fn a_disk_that_is_no_longer_mounted_is_reported() {
         message.starts_with("Disk /data on rig-01 is not mounted."),
         "{message}"
     );
+    assert!(message.contains(BUTTON), "{message}");
     assert_eq!(
         b.run("rig-01", 10, both()).await,
         [Change::Closed(Kind::DiskNotMounted, Recovered)]

@@ -10,8 +10,8 @@ members = [
 version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-repository = "https://github.com/seebeck-dev/seebeck"
-authors = ["James"]
+repository = "https://github.com/jandrus/seebeck"
+authors = ["ASH Technologies, LLC"]
 
 [workspace.dependencies]
 seebeck-protocol = { path = "crates/protocol" }

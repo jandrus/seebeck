@@ -74,6 +74,12 @@ Both setup commands ask questions. With `--non-interactive` they ask nothing and
 
 **What the node may read.** The system service sees `/home`, but only for reading, because `/home` is often a disk of its own. `/root` stays hidden. If you do not want that, run `sudo systemctl edit seebeck-node` and add `ProtectHome=true` under `[Service]`. A separate `/home` is then no longer watched. If the monitor already knew it, choose **Accept hardware** for that machine, or it is reported as not mounted.
 
+Do not add `RestrictSUIDSGID=true`, which some hardening guides recommend. systemd implements it by blocking `openat2`, the only system call with which the node looks for disks, and then no disk is shown.
+
+**Disks without sizes.** The service may not enter every folder. A disk that lies below a private folder is listed without its size and raises no alert about it. This is normal for USB sticks on a desktop, because only the person who is signed in may enter `/run/media/<user>`. To let the service through one folder, run `sudo setfacl -m u:seebeck-node:x /that/folder`. After a restart of the machine, such a disk can stay without sizes until another program has gone through the folder. `seebeck-node doctor` names these disks, best run as the service: `sudo -u seebeck-node seebeck-node doctor`.
+
+**NFS.** A server that does not answer does not disturb a running node, and the service also starts without it. There is one exception: if a share is mounted over a folder that has a local disk mounted below it, systemd itself waits for the server before it starts the service.
+
 **Who can see the dashboard.** At first, anyone who can reach the web page can look at it without an account. Only signed-in users with the right permission can change something. To require an account for looking too, open **Users** and switch off **Anyone on the network may view the dashboard without signing in**.
 
 **Encryption.** The web page is plain HTTP, so on a network you do not trust, passwords can be read in transit. Bind the monitor to `127.0.0.1:8080` and put a reverse proxy with TLS in front of it, such as Caddy or nginx. Sign-in attempts are limited per client address, and behind a proxy all clients share one address, so someone guessing passwords can slow down sign-in for everybody.

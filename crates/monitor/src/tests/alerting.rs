@@ -316,6 +316,8 @@ async fn losing_one_gpu_reports_that_card_and_leaves_the_others_alone() {
     assert_eq!(changes, [Change::Fired(Kind::HardwareDropped, Critical)]);
     let firing = b.firing();
     let missing = firing.iter().find(|a| a.kind == Kind::HardwareDropped);
+    let message = &missing.unwrap().message;
+    assert!(message.contains("choose Accept hardware"), "{message}");
     assert!(missing.unwrap().message.contains("Card 0"));
     let hot = firing.iter().filter(|a| a.kind == Kind::GpuTemp).count();
     assert_eq!(hot, 1);

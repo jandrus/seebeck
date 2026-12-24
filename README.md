@@ -110,7 +110,7 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 
 - You do not need ROCm, CUDA or DCGM.
 - One machine can have NVIDIA and AMD cards together.
-- Disks are ext2 to ext4, XFS, Btrfs, F2FS, FAT, exFAT and `ntfs3`, also on LVM, LUKS and Linux RAID. Left out are network drives, also when they look like a disk (iSCSI, for example), and for now ZFS, bcachefs and NTFS through `ntfs-3g`. `seebeck-node doctor` names what it leaves out, and why.
+- Disks are ext2 to ext4, XFS, Btrfs, F2FS, FAT, exFAT and NTFS (the kernel's own drivers, `ntfs` and `ntfs3`), also on LVM, LUKS and Linux RAID. Left out are network drives, also when they look like a disk (iSCSI, for example), and for now ZFS, bcachefs and NTFS through `ntfs-3g`. `seebeck-node doctor` names what it leaves out, and why.
 - Disks need Linux 5.12 or newer.
 - A sensor that fails is reported in a list of errors, `sensor_errors[]`. A value that the hardware does not have is reported separately and is not a fault.
 - A node also answers on `/metrics` in the Prometheus text format.
@@ -218,8 +218,9 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | Part | State |
 |---|---|
 | Linux x86-64 with one NVIDIA GPU | **Tested** on a real machine |
-| Local disks | **Tested** with ext4 and FAT on one NVMe drive, beside mounted NFS shares, which it left alone |
-| Btrfs, LVM, LUKS, RAID, SATA and USB disks | Built in, tested only with prepared system files, **not yet on real disks** |
+| Local disks | **Tested** with ext4 and FAT on one real NVMe drive, beside mounted NFS shares, which it left alone |
+| Btrfs, XFS, F2FS, exFAT, NTFS, LVM, LUKS, RAID, SATA and USB disks, a pulled drive, a dead NFS server | **Tested** in a virtual machine with the installed services, not yet on real disks |
+| RAID cards, SAS, SD cards, iSCSI, Fibre Channel | Built in, tested only with prepared system files |
 | Several machines together | Tested with simulated machines |
 | AMD GPUs, several GPUs in one machine, ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |

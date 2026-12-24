@@ -348,7 +348,14 @@ Total: about 4,500 lines in about 45 files.
 
 ---
 
-**State, 2026-12-23:** steps 1 to 10 are built on the branch `disks`. Still open is the part of step 5 that needs a virtual machine: the real system service with a separate `/home`, Btrfs, LVM, LUKS, RAID, a dead NFS server, and a drive that is pulled out. `scripts/test-disks-vm.sh` will be written together with that machine. One addition to the contract of section 7: alerts carry `device_id`, because two private folders can both be shown as `/home/…`.
+**State, 2026-12-23:** all steps are built, and the virtual machine tests of step 5 are done (`scripts/test-disks-qemu.sh` makes the machine, `scripts/test-disks-vm.sh` tests in it). One addition to the contract of section 7: alerts carry `device_id`, because two private folders can both be shown as `/home/…`.
+
+What the virtual machine showed:
+
+- `RestrictSUIDSGID=true` in our service file blocked `openat2`, so the installed service reported no file system at all, and called the kernel too old. Removed. The message now names the setting.
+- A drive that is pulled out while mounted leaves its subsystem behind, with a link to a controller that is gone. The list counted as incomplete, so nothing was reported missing. Fixed.
+- Linux has a second NTFS driver, `ntfs`. It is watched now, without its inode count, which covers only the entries that exist at the moment.
+- With `CACHED`, the kernel also answers `EAGAIN` when permission is missing. The note in `doctor` names both reasons.
 
 ## What could still go wrong
 
@@ -358,9 +365,9 @@ Total: about 4,500 lines in about 45 files.
 | A full disk stops the monitor itself from saving its alert | `docs/INSTALLATION.md` already recommends a check from outside |
 | A network disk that looks local, for example behind a RAID card or inside a virtual machine | Cannot be seen from inside. Say so in the documentation |
 | An ext4 journal on another disk, named only inside the file system | Cannot be seen without root. The disk that is measured is still local |
-| `CACHED` refuses a folder whose access list is not in memory yet | The file system is listed without readings in that round. Test with ACLs in step 5 |
+| `CACHED` refuses a folder whose access list is not in memory yet | The file system is listed without readings until another program has gone through the folder. Seen in the virtual machine, and documented |
 | Reading the temperature keeps a laptop's drive from its deepest sleep | One command in 30 seconds. Not measured |
-| An NFS `/home` whose server is dead can block systemd itself when the service starts | True today as well. Test in step 5 |
+| An NFS `/home` whose server is dead can block systemd itself when the service starts | With `ProtectSystem=strict` and a read-only `/home` it does not. It does if a local disk is mounted below a dead share. Documented |
 
 ## Decided by the owner on 2026-12-23
 
