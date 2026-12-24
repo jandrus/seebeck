@@ -138,6 +138,26 @@ Useful limits are set from the start. You can change them for all machines or fo
   </picture>
 </p>
 
+### Ask from your phone
+
+The Telegram bot that sends the alerts also answers questions. It answers only in the chat that gets the alerts, and it cannot change anything.
+
+| Command | Answer |
+|---|---|
+| `/status` | how many machines are online, and whether anything is wrong |
+| `/alerts` | the active alarms, and for how long |
+| `/host atlas` | temperatures, use and disks of one machine |
+
+Telegram can suggest these commands when you type `/`. When you create the bot, send `/setcommands` to **@BotFather**, choose your bot, and paste this list:
+
+```text
+status - See if all machines are fine
+alerts - List the active alarms
+host - Readings of one machine, such as /host atlas
+```
+
+### Set up Telegram and email
+
 Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.md) explains Telegram, Gmail and company mail servers, and lists all limits.
 
 ## Try it
@@ -236,7 +256,7 @@ If your hardware is in a row that says "not yet", `seebeck-node doctor` shows wh
 | Page | What you find there |
 |---|---|
 | [Installation](docs/INSTALLATION.md) | more machines, system services, security, upgrades |
-| [Alerts](docs/ALERTS.md) | Telegram, email, all limits and their defaults |
+| [Alerts](docs/ALERTS.md) | Telegram and its commands, email, all limits and their defaults |
 | [Scripts and AI agents](docs/AUTOMATION.md) | command line, exit codes, MCP, HTTP |
 | [Platform roadmap](docs/PLATFORM-ROADMAP.md) | supported systems, test status, Windows |
 | [AGENTS.md](AGENTS.md) | how the code is organised, for people and agents who change it |

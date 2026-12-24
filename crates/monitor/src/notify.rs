@@ -26,13 +26,19 @@ pub struct Batch<T> {
 }
 
 pub fn icon(n: &QueuedNotification) -> &'static str {
-    match (n.kind, n.event.kind, n.event.severity) {
-        (NotificationKind::Resolved, ..) => "✅",
-        (NotificationKind::Reminder, ..) => "🔁",
-        (_, AlertConditionKind::HostOffline, _) => "🔴",
-        (_, AlertConditionKind::SensorError | AlertConditionKind::HardwareDropped, _) => "⚠️",
-        (_, _, AlertSeverity::Critical) => "🚨",
-        (_, _, AlertSeverity::Warning) => "⚠️",
+    match n.kind {
+        NotificationKind::Resolved => "✅",
+        NotificationKind::Reminder => "🔁",
+        _ => alarm_icon(n.event.kind, n.event.severity),
+    }
+}
+
+pub fn alarm_icon(kind: AlertConditionKind, severity: AlertSeverity) -> &'static str {
+    match (kind, severity) {
+        (AlertConditionKind::HostOffline, _) => "🔴",
+        (AlertConditionKind::SensorError | AlertConditionKind::HardwareDropped, _) => "⚠️",
+        (_, AlertSeverity::Critical) => "🚨",
+        (_, AlertSeverity::Warning) => "⚠️",
     }
 }
 
@@ -79,12 +85,16 @@ pub fn day_and_time(t: Timestamp, zone: TimeZone) -> String {
         .to_string()
 }
 
-pub fn details(n: &QueuedNotification) -> String {
-    let message = &n.event.message;
+pub fn shortened(message: &str) -> String {
     let mut text: String = message.chars().take(MAX_TEXT_CHARS).collect();
     if text.len() < message.len() {
         text.push('…');
     }
+    text
+}
+
+pub fn details(n: &QueuedNotification) -> String {
+    let text = shortened(&n.event.message);
     match n.kind {
         NotificationKind::Resolved => format!("It was: {text}"),
         _ => text,

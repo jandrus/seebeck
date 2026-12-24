@@ -10,12 +10,13 @@ Seebeck compares every new reading with your limits. It sends alerts by Telegram
 
 ## Telegram
 
-1. In Telegram, write to **@BotFather** and create a bot. You get a token.
-2. [Find out the ID](#find-out-the-chat-id) of the chat that gets the alerts.
-3. On the web page, open **Settings → Telegram**. Enter the token and the chat ID, and switch on **Send alarms**.
-4. Choose **Save and send a test**.
+1. In Telegram, send `/newbot` to **@BotFather** and create a bot. You get a token.
+2. Give the bot its [list of commands](#commands), so that Telegram suggests them.
+3. [Find out the ID](#find-out-the-chat-id) of the chat that gets the alerts.
+4. On the web page, open **Settings → Telegram**. Enter the token and the chat ID, and switch on **Send alarms**.
+5. Choose **Save and send a test**.
 
-The bot only sends. It does not answer messages or commands.
+Make a bot only for Seebeck. Telegram hands each message to one program only, so two programs with the same bot take messages away from each other.
 
 ### Find out the chat ID
 
@@ -32,10 +33,33 @@ The bot only sends. It does not answer messages or commands.
 
 | Answer | What to do |
 |---|---|
-| `"result":[]` | The token is right, but there is no message yet. It can take a few minutes to appear, so reload the page now and then. If it stays empty, open the same address with `getMe` at the end. It names the bot that the token belongs to. |
+| `"result":[]` | The token is right, but there is no message. If Seebeck already uses this bot, it takes the messages first, so switch off **Send alarms** while you look. Otherwise the message is still on its way. It can take a few minutes to appear, so reload the page now and then. If it stays empty, open the same address with `getMe` at the end. It names the bot that the token belongs to. |
 | `401 Unauthorized` or `404 Not Found` | The token is wrong, or `bot` is missing in front of it. |
 
 Treat the token like a password: whoever has it controls the bot.
+
+### Commands
+
+| Command | Answer |
+|---|---|
+| `/status` | how many machines are online, which ones do not answer, and whether anything is wrong |
+| `/alerts` | the active alarms, the worst first, and for how long |
+| `/host atlas` | alarms, temperatures, use and disks of the machine `atlas`. Without a name you get the list of machines |
+
+To make Telegram suggest them when you type `/`, send `/setcommands` to **@BotFather**, choose your bot, and paste this list:
+
+```text
+status - See if all machines are fine
+alerts - List the active alarms
+host - Readings of one machine, such as /host atlas
+```
+
+- The commands work as soon as **Send alarms** is on. The list only adds the suggestions.
+- They only read. Nobody can change a limit, mute an alarm or see a password with them.
+- The bot answers only in the chat whose ID is in the settings, and there it answers **everyone**, also when the web page needs an account. If you do not want that in a group, use a chat with the bot alone.
+- No port has to be opened. The monitor asks Telegram for new messages.
+
+**The bot does not answer?** In a group, write `/status@your_bot_name`. If that does not help, look into the log with `journalctl -u seebeck-monitor`. "Conflict" there means that another program uses the same bot.
 
 > [!NOTE]
 > Telegram has been tested only with a stand-in for its server. No real message has been sent yet.

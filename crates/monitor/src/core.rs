@@ -14,6 +14,7 @@ use tracing::{info, warn};
 
 use crate::alerts::{AlertEngine, AlertTransition, Cycle};
 use crate::auth::{Actor, hash_password, verify_password};
+use crate::commands::Hearing;
 use crate::delivery::Outboxes;
 use crate::email::Mailer;
 use crate::poller::NodeFetcher;
@@ -74,6 +75,7 @@ pub struct MonitorCore {
     alert_engine: AlertEngine,
     poll: Mutex<PollState>,
     pub(crate) delivery: Outboxes,
+    pub hearing: Hearing,
     /// Supplies any field of the stored policy that cannot be read.
     last_valid_policy: Mutex<AlarmPolicy>,
     /// Password hashing uses a lot of memory and CPU, so only a few run at once.
@@ -102,6 +104,7 @@ impl MonitorCore {
             alert_engine: AlertEngine::default(),
             poll: Mutex::default(),
             delivery: Outboxes::default(),
+            hearing: Hearing::default(),
             last_valid_policy: Mutex::new(AlarmPolicy::default()),
             hashing: Semaphore::new(2),
             poll_soon: Notify::new(),

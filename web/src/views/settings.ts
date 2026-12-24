@@ -138,6 +138,8 @@ function telegramForm(): Html {
         <div class="field"><label for="tgUrl">Address of this dashboard, for links in messages</label>
           <input type="url" id="tgUrl" name="url" value="${t.dashboard_url}" placeholder="${location.origin}" /></div>
       </div>
+      <p class="panel-sub">While this is on, the bot also answers <code>/status</code>, <code>/alerts</code> and <code>/host</code>
+        to everyone in this chat. They only read.</p>
       <div class="inline-row">
         <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", t.send_resolved)} /> Also send when an alarm ends</label>
         ${t.token_configured && html`<label class="check-label"><input type="checkbox" name="clear" /> Remove the stored token</label>`}

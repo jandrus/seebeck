@@ -21,10 +21,18 @@ use crate::telegram;
 /// How long an undelivered notification is worth sending.
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(48);
 const BACKOFF_START: StdDuration = StdDuration::from_secs(15);
-const BACKOFF_MAX: StdDuration = StdDuration::from_secs(300);
+pub const BACKOFF_MAX: StdDuration = StdDuration::from_secs(300);
 /// Time between two emails. What happens meanwhile goes into the next one, because
 /// mail providers limit how many messages an account may send.
 const EMAIL_EVERY: StdDuration = StdDuration::from_secs(60);
+
+/// How long to wait after a failure that `failures` others came before.
+pub fn backoff(failures: u32, e: &SendError) -> StdDuration {
+    let own = BACKOFF_START
+        .saturating_mul(1 << failures.min(8))
+        .min(BACKOFF_MAX);
+    e.retry_after.map_or(own, |asked| asked.max(own))
+}
 
 #[derive(Default)]
 struct Attempts {
@@ -96,11 +104,8 @@ impl MonitorCore {
                 Ok(())
             }
             Err(e) => {
-                let backoff = BACKOFF_START
-                    .saturating_mul(1 << attempts.failures.min(8))
-                    .min(BACKOFF_MAX);
+                attempts.not_before = Some(instant + backoff(attempts.failures, &e));
                 attempts.failures += 1;
-                attempts.not_before = Some(instant + e.retry_after.unwrap_or(backoff).max(backoff));
                 Err(e.message)
             }
         }
@@ -214,6 +219,7 @@ impl MonitorCore {
     ) -> Result<TelegramSettingsView, StorageError> {
         let view = self.storage.update_telegram(upd)?;
         self.delivery.telegram.start_over();
+        self.hearing.changed.notify_one();
         self.poll_soon.notify_one();
         Ok(view)
     }

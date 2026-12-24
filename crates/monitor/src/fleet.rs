@@ -685,7 +685,7 @@ fn rollup(h: &FleetHost, scope: ReadScope, now: Timestamp) -> HostRollup {
     }
 }
 
-fn anomaly(a: &AlertEvent) -> AnomalyItem {
+pub fn anomaly(a: &AlertEvent) -> AnomalyItem {
     AnomalyItem {
         host: a.host.clone(),
         severity: a.severity,

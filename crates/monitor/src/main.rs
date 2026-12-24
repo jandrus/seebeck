@@ -2,6 +2,7 @@ mod alerts;
 mod auth;
 mod cli;
 mod client;
+mod commands;
 mod config;
 mod core;
 mod delivery;
