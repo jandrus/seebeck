@@ -2,6 +2,7 @@ import { requireAccount } from "./account";
 import { api, ApiError } from "./api";
 import { byId, errorText, flag, html, show, type Html } from "./dom";
 import { duration } from "./format";
+import { SOURCE_URL } from "./source";
 import { can, hasAccess, mayView, state, type ViewId } from "./state";
 import type { View } from "./view";
 import { agents } from "./views/agents";
@@ -105,7 +106,8 @@ function rail(): Html {
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${icon}</svg>
       ${id === "alerts" && firing > 0 && html`<span class="rail-badge">${firing}</span>`}
     </button>`;
-  })}`;
+  })}
+  <a class="source-link" href="${SOURCE_URL}" target="_blank" rel="noopener" data-key="source" title="Source code of Seebeck">Source</a>`;
 }
 
 function topbar(): Html {

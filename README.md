@@ -248,4 +248,4 @@ Where two different metals meet, a difference in temperature produces a small vo
 
 Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library. [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) lists the components built into it, with their licenses.
 
-You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license.
+You may use it for free, also at work. If you pass it on, or let others use a changed version over a network, you must offer them the source code under the same license. The **Source** link on the web page is there for that. In a changed version, set its address in `web/src/source.ts`, and `repository` in `Cargo.toml`, to your own.

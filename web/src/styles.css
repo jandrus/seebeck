@@ -57,12 +57,17 @@ body {
   padding: 12px 0;
   gap: 8px;
   flex-shrink: 0;
+  /* Stays in view while a long page scrolls, and scrolls by itself on a very low screen. */
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
 }
 
 /* The sidebar is 53px wide inside: 1px more here keeps the logo on whole pixels. */
 .logo-mark { margin: 4px 1px 12px 0; }
 #rail { display: flex; flex-direction: column; gap: 8px; flex: 1; }
-#rail .rail-btn:last-child { margin-top: auto; }
+#rail .rail-btn:last-of-type { margin-top: auto; }
 
 .rail-btn {
   width: 38px;
@@ -471,6 +476,9 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 .note { font-size: 11.5px; color: var(--text-muted); font-weight: 400; }
 .link { background: none; border: none; padding: 0; color: var(--text-bright); font: inherit; font-weight: 600; cursor: pointer; }
 .link:hover { color: var(--blue); text-decoration: underline; }
+.source-link { color: var(--text-muted); font-size: 11px; text-align: center; text-decoration: none; }
+.source-link:hover { color: var(--text-bright); text-decoration: underline; }
+.inline-row.end .source-link { margin-right: auto; font-size: 12px; text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 .banner { padding: 9px 18px; background: var(--amber-bg); border-bottom: 1px solid rgba(255, 152, 48, 0.4); color: var(--text-bright); }

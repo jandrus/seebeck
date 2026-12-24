@@ -1,4 +1,5 @@
 import { errorText, html, type Html } from "./dom";
+import { SOURCE_URL } from "./source";
 
 interface DialogOptions {
   title: string;
@@ -25,7 +26,12 @@ export function openDialog(options: DialogOptions): Promise<boolean> {
     ${options.body}
     <p class="form-error" role="alert" hidden></p>
     <div class="inline-row end">
-      ${canCancel && html`<button type="button" class="btn" data-cancel>Cancel</button>`}
+      ${
+        canCancel
+          ? html`<button type="button" class="btn" data-cancel>Cancel</button>`
+          : // The link in the sidebar is out of reach behind this dialog.
+            html`<a class="source-link" href="${SOURCE_URL}" target="_blank" rel="noopener">Source code</a>`
+      }
       <button type="submit" class="btn ${options.danger ? "danger" : "primary"}">${options.submit}</button>
     </div>
   </form>`.text;

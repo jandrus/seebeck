@@ -13,6 +13,7 @@ import {
   readPolicy,
 } from "../src/policy.ts";
 import { axisTicks, colorSlots, segments, windowSeconds } from "../src/series.ts";
+import { SOURCE_URL } from "../src/source.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
 
@@ -171,4 +172,9 @@ test("lines of a disk chart are told apart by identity", () => {
   assert.deepEqual(used.map((s) => s.key), ["a/disk_used_pct/1", "a/disk_used_pct/2"]);
   assert.deepEqual(used.map((s) => s.disk), ["1", "2"]);
   assert.deepEqual(diskSources(hosts, "nvme_temp_c").map((s) => s.label), ["a nvme0"]);
+});
+
+test("the page offers the source code at the address of the repository", () => {
+  const cargo = readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8");
+  assert.equal(SOURCE_URL, /^repository = "(.+)"$/m.exec(cargo)?.[1]);
 });
