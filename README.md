@@ -24,12 +24,12 @@
     <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/phone.webp">
     <source media="(max-width: 640px)" srcset="docs/media/tour-phone.webp">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/tour-still.webp">
-    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alert appears, and the alert ends after the GPU has cooled down.">
+    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 72 to 89 °C. Its reading turns amber, then red, and an alert appears. The page of the machine shows the rise in its charts, and the alert ends after the GPU has cooled down.">
   </picture>
 </a></p>
 
 <p align="center"><sub>
-  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (65 seconds, MP4).<br>
+  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (60 seconds, MP4).<br>
   In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
   The wait before an alert was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
 </sub></p>
@@ -52,11 +52,11 @@ NVIDIA and AMD cards stand side by side, also when one machine has both. A readi
 <p>
   <picture>
     <source media="(max-width: 640px)" srcset="docs/media/gpus-phone.webp">
-    <img src="docs/media/gpus.webp" width="100%" alt="Table of ten GPUs on four machines with their temperatures. GPU 1 on atlas, an NVIDIA GeForce RTX 4090, is too hot and marked red.">
+    <img src="docs/media/gpus.webp" width="100%" alt="Table of ten GPUs on four machines with temperature, use, memory, power and fan speed. GPU 1 on atlas, an NVIDIA GeForce RTX 4090, is at 88 °C while its fan stands still, and is marked red.">
   </picture>
 </p>
 
-The table also shows GPU memory and power. A second table shows each machine with its CPU temperature, CPU use and memory.
+You can show the cards of one vendor only. A second table shows each machine with its CPU temperature, CPU use and memory.
 
 ### Local disks and NVMe drives
 
@@ -71,13 +71,25 @@ You see how full each local disk is, and how warm each NVMe drive. Network drive
 
 A large disk is not reported while much space is left on it: at first, the warning comes at 90 %, but only when no more than 50 GiB are free.
 
-### What happened before, and on your phone
+### A page for each machine
 
-Choose a period from 15 minutes to 30 days, or one GPU vendor. Click a machine to open its own page, with all its readings, their history and its past alerts. The page fits a phone too. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
+Click a machine to open its own page, with all its readings, their history and its past alerts. Choose a period from 15 minutes to 30 days. When you point at a chart, a line marks the same moment in all charts of the page. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
+
+<p>
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/media/machine-phone.webp">
+    <img src="docs/media/machine.webp" width="100%" alt="Part of the page of the machine atlas: a table of its three GPUs, and charts of their temperature, use, memory and power over 15 minutes. GPU 1 is marked as too hot in the table and in the list below the chart. A line at the same time runs through all four charts, and a box gives the temperatures at that time.">
+  </picture>
+</p>
+
+### On your phone
+
+On a phone the menu lies at the bottom, and each row of a table becomes a card, so nothing is cut off.
 
 <p align="center">
-  <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
-  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.9 °C, the fullest disk, at 96 %, and the active alerts are marked red.">
+  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 88 °C, the fullest disk, at 96 %, and the two active alerts are marked red.">
+  <img src="docs/media/phone-gpus.webp" width="257" alt="The GPUs on a phone, as cards with temperature, use, memory, power and fan speed. The card of the hot GPU is marked red.">
+  <img src="docs/media/phone-machine.webp" width="257" alt="Charts of one machine on a phone: temperature and use of its GPUs over one hour, with the latest and highest values below.">
 </p>
 
 ## How it works
@@ -120,7 +132,7 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 ## Alerts
 
 <p align="center">
-  <img src="docs/media/alarm.webp" width="403" alt="An active alert: GPU 1 on atlas is at 90.0 °C, threshold 85.0 °C, level critical. A button mutes the machine for one hour.">
+  <img src="docs/media/alert.webp" width="428" alt="An active alert: GPU 1 on atlas is at 88 °C, threshold 85 °C, level critical. A button mutes all alerts of atlas for one hour.">
 </p>
 
 - **A short peak does not wake you.** A limit must be passed for a time that you choose before an alert is sent.

@@ -90,7 +90,8 @@ def readings(name: str, t: float) -> dict:
         if (name, i) == ("atlas", 1) and t > hot:  # Its fan stops, and runs again at `cool`.
             peak = 18 * (1 - math.exp(-(min(t, cool) - hot) / 11))
             temp, use = temp + peak * math.exp(-max(0, t - cool) / 9), 99
-        gpus.append((temp, use, clip(vram + wave(key + "v", t, 3)), watts * (1 + wave(key + "w", t, 0.08))))
+        fan = 0 if (name, i) == ("atlas", 1) and hot < t < cool else round(clip(1.6 * temp - 45, 20, 100))
+        gpus.append((temp, use, clip(vram + wave(key + "v", t, 3)), watts * (1 + wave(key + "w", t, 0.08)), fan))
     disks = [use + wave(f"{name}/disk{i}", t, 0.05) for i, (_, _, _, use) in enumerate(h["disks"])]
     if name == "forge" and t > EVENTS.get("disk_full", 1e12):
         disks[0] = 96.4
@@ -113,11 +114,11 @@ def snapshot(name: str, t: float) -> dict:
     then, mem = readings(name, scanned), h["mem"][0] * GIB
     used = int(mem * now["mem"] / 100)
     gpus, disks = [], []
-    for i, ((vendor, model, _, _, vram, _, _), (temp, use, vram_use, watts)) in enumerate(zip(h["gpus"], now["gpus"])):
+    for i, ((vendor, model, _, _, vram, _, _), (temp, use, vram_use, watts, fan)) in enumerate(zip(h["gpus"], now["gpus"])):
         gpus.append(dict(
             index=i, vendor=vendor, model=model, uuid=f"GPU-{name}-{i}", pci_bus_id=f"0000:0{i + 1}:00.0",
             power_state="active", temp_c=round(temp, 1), util_pct=round(use, 1), vram_pct=round(vram_use, 1),
-            vram_used_bytes=int(vram * GIB * vram_use / 100), vram_total_bytes=vram * GIB, power_watts=round(watts, 1),
+            vram_used_bytes=int(vram * GIB * vram_use / 100), vram_total_bytes=vram * GIB, power_watts=round(watts, 1), fan_pct=fan,
             **({"hotspot_temp_c": round(temp * 1.25, 1)} if vendor == "amd" else {})))
     for i, ((path, fs_type, size, _), use) in enumerate(zip(h["disks"], then["disks"])):
         full = int(size * GIB * use / 100)
@@ -127,7 +128,7 @@ def snapshot(name: str, t: float) -> dict:
             **({} if fs_type == "btrfs" else {"inodes_used_pct": inodes(name, i)})))
     scan = dict(taken_at=iso(scanned), interval_sec=SCAN, complete=True)
     return dict(
-        schema_version=3, node_version="0.2.0", hostname=name, os_pretty="Linux", kernel="6.18", uptime_sec=864000,
+        schema_version=3, node_version="0.2.0", hostname=name, os_pretty="Arch Linux", kernel="6.18", uptime_sec=864000,
         collected_at=iso(t), sample_interval_sec=5, gpus=gpus, sensor_errors=[], unsupported=[],
         cpu=dict(model=h["cpu"][0], vendor=h["cpu"][1], logical_cores=h["cpu"][2], sensors=[],
                  usage_pct=round(now["cpu"], 1), temp_c=round(now["cpu_temp"], 1)),
@@ -166,14 +167,15 @@ def prepare_history(path: Path, hours: float = 2) -> None:
     nodes = dict(db.execute("SELECT name, id FROM nodes"))
     rows = dict(db.execute("SELECT disk_id, id FROM disks"))
     for name, node in nodes.items():
-        for t in range(now - int(hours * 3600), now - 20, 10):
+        for t in range(now - int(hours * 3600), now + 1, 10):
             r = readings(name, t)
             insert(db, "host_samples", dict(node_id=node, ts=t, cpu_temp_c=r["cpu_temp"], cpu_pct=r["cpu"], mem_pct=r["mem"], latency_ms=4))
-            for i, (temp, use, vram, watts) in enumerate(r["gpus"]):
+            for i, (temp, use, vram, watts, _) in enumerate(r["gpus"]):
                 insert(db, "gpu_samples", dict(
                     node_id=node, ts=t, gpu_id=f"GPU-{name}-{i}", gpu_index=i,
                     vendor=HOSTS[name]["gpus"][i][0], model=HOSTS[name]["gpus"][i][1],
-                    temp_c=temp, util_pct=use, vram_pct=vram, power_watts=watts))
+                    temp_c=temp, util_pct=use, vram_pct=vram, power_watts=watts,
+                    hotspot_temp_c=temp * 1.25 if HOSTS[name]["gpus"][i][0] == "amd" else None))
             for i, use in enumerate(r["disks"]):
                 insert(db, "filesystem_samples", dict(disk=rows[f"fs-{name}-{i}"], ts=t, used_pct=use, inodes_used_pct=inodes(name, i)))
             for i, temp in enumerate(r["nvme"]):
@@ -188,7 +190,7 @@ def prepare_history(path: Path, hours: float = 2) -> None:
 
 
 def shorten_waits() -> None:
-    """Lets alarms for hot GPUs and full disks start after 2 seconds. The usual times are too long to film."""
+    """Lets alerts for hot GPUs and full disks start after 2 seconds. The usual times are too long to film."""
     web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
 
     def call(method: str, path: str, body: dict | None = None) -> dict:
