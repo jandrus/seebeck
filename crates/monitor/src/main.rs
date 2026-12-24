@@ -2,6 +2,7 @@ mod alerts;
 mod auth;
 mod cli;
 mod client;
+mod commands;
 mod config;
 mod core;
 mod delivery;
@@ -19,6 +20,7 @@ mod serve;
 mod setup;
 mod storage;
 mod telegram;
+mod wording;
 
 use clap::Parser;
 use seebeck_protocol::CliEnvelope;

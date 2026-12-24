@@ -3,6 +3,7 @@
 
 mod access;
 mod alerting;
+mod commands;
 mod delivery;
 mod disk_alerts;
 mod disks;
@@ -12,6 +13,7 @@ mod interfaces;
 mod local;
 mod setup;
 mod storage;
+mod wording;
 
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
@@ -28,7 +30,7 @@ use crate::poller::{FetchResult, NodeFetcher};
 use crate::storage::alerts::Channel;
 use crate::storage::email::EmailRuntimeConfig;
 use crate::storage::{Retention, Storage, TelegramRuntimeConfig};
-use crate::telegram::Notifier;
+use crate::telegram::{Inbox, Incoming, Notifier};
 
 pub const TOKEN: &str = "999999:SUPER_SECRET_TOKEN_9876";
 pub const PASSWORD: &str = "SUPER_SECRET mail pass";
@@ -96,6 +98,14 @@ pub struct FakeNotifier {
     pub sent: Mutex<Vec<String>>,
     pub failure: Mutex<Option<SendError>>,
     pub attempts: Mutex<usize>,
+    /// What people wrote to the bot.
+    pub inbox: Mutex<Vec<Incoming>>,
+    /// Why messages cannot be fetched.
+    pub deaf: Mutex<Option<SendError>>,
+    /// No message comes, and the request stays open.
+    pub hangs: Mutex<bool>,
+    /// From where messages were asked for each time.
+    pub asked_from: Mutex<Vec<Option<i64>>>,
 }
 
 #[async_trait]
@@ -107,6 +117,31 @@ impl Notifier for FakeNotifier {
         }
         self.sent.lock().unwrap().push(html.into());
         Ok(())
+    }
+
+    async fn username(&self, _: &TelegramRuntimeConfig) -> Result<String, SendError> {
+        Ok("rigs_bot".into())
+    }
+
+    async fn receive(
+        &self,
+        _: &TelegramRuntimeConfig,
+        from: Option<i64>,
+    ) -> Result<Inbox, SendError> {
+        self.asked_from.lock().unwrap().push(from);
+        if let Some(e) = self.deaf.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let hangs = *self.hangs.lock().unwrap();
+        if hangs {
+            std::future::pending::<()>().await;
+        }
+        let messages = std::mem::take(&mut *self.inbox.lock().unwrap());
+        let next = from.unwrap_or(500) + messages.len() as i64;
+        Ok(Inbox {
+            messages,
+            next: Some(next),
+        })
     }
 }
 

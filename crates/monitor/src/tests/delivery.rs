@@ -112,7 +112,7 @@ async fn many_alerts_at_once_become_one_message() {
     let sent = b.deliver().await;
     assert_eq!(sent.len(), 1);
     for host in ["a", "b", "c"] {
-        assert!(sent[0].contains(&format!("Host {host} is offline")));
+        assert!(sent[0].contains(&format!("Critical · {host}</b>\nOffline")));
     }
 }
 
@@ -229,7 +229,7 @@ async fn an_alarm_that_came_and_went_during_an_outage_is_told_with_its_end() {
     b.clock.advance(900);
     let sent = b.deliver().await.join("\n");
     assert!(
-        sent.contains("CRITICAL") && sent.contains("RESOLVED"),
+        sent.contains("Critical") && sent.contains("Resolved"),
         "{sent}"
     );
 }

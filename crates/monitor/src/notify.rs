@@ -25,14 +25,12 @@ pub struct Batch<T> {
     pub message: T,
 }
 
-pub fn icon(n: &QueuedNotification) -> &'static str {
-    match (n.kind, n.event.kind, n.event.severity) {
-        (NotificationKind::Resolved, ..) => "✅",
-        (NotificationKind::Reminder, ..) => "🔁",
-        (_, AlertConditionKind::HostOffline, _) => "🔴",
-        (_, AlertConditionKind::SensorError | AlertConditionKind::HardwareDropped, _) => "⚠️",
-        (_, _, AlertSeverity::Critical) => "🚨",
-        (_, _, AlertSeverity::Warning) => "⚠️",
+/// The words beside it say the same, for those who cannot tell the pictures apart.
+pub fn alarm_icon(kind: AlertConditionKind, severity: AlertSeverity) -> &'static str {
+    match (kind, severity) {
+        (AlertConditionKind::HostOffline, _) => "🔴",
+        (_, AlertSeverity::Critical) => "🚨",
+        (_, AlertSeverity::Warning) => "⚠️",
     }
 }
 
@@ -69,8 +67,19 @@ pub fn times(n: &QueuedNotification) -> String {
     }
 }
 
-fn local(t: Timestamp) -> String {
+pub fn local(t: Timestamp) -> String {
     day_and_time(t, TimeZone::system())
+}
+
+/// From one time to another. The day is named once if it is the same.
+pub fn span(start: Timestamp, end: Timestamp, zone: TimeZone) -> String {
+    let (start, end) = (
+        start.to_zoned_datetime(zone.clone()),
+        end.to_zoned_datetime(zone),
+    );
+    let same_day = start.date() == end.date();
+    let end = end.strftime(if same_day { "%H:%M" } else { "%d %b %H:%M" });
+    format!("{} – {end}", start.strftime("%d %b %H:%M"))
 }
 
 pub fn day_and_time(t: Timestamp, zone: TimeZone) -> String {
@@ -79,12 +88,16 @@ pub fn day_and_time(t: Timestamp, zone: TimeZone) -> String {
         .to_string()
 }
 
-pub fn details(n: &QueuedNotification) -> String {
-    let message = &n.event.message;
+pub fn shortened(message: &str) -> String {
     let mut text: String = message.chars().take(MAX_TEXT_CHARS).collect();
     if text.len() < message.len() {
         text.push('…');
     }
+    text
+}
+
+pub fn details(n: &QueuedNotification) -> String {
+    let text = shortened(&n.event.message);
     match n.kind {
         NotificationKind::Resolved => format!("It was: {text}"),
         _ => text,

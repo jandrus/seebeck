@@ -524,8 +524,11 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
 /// lists the error.
 pub const SENSOR_ERROR_KEY: &str = "sensor_error:";
 
+/// Prefix of the metric of a sensor error. The code follows.
+pub const SENSOR_ERROR_METRIC: &str = "sensor_error.";
+
 /// Names the button on the web page.
-const IF_ON_PURPOSE: &str =
+pub const IF_ON_PURPOSE: &str =
     "If it was removed on purpose, choose Accept hardware for this host under Settings → Hosts";
 
 /// Error code of a source that no longer answers. The node finds that out by itself at any
@@ -567,7 +570,7 @@ fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Findi
             condition(
                 key,
                 Kind::SensorError,
-                &format!("sensor_error.{}", err.code),
+                &format!("{SENSOR_ERROR_METRIC}{}", err.code),
                 if err.code == "nvml_init_failed" {
                     AlertSeverity::Critical
                 } else {

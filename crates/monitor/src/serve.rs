@@ -15,8 +15,10 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::client::{SYSTEM_SOCKET, user_socket};
+use crate::commands::Heard;
 use crate::config::MonitorConfig;
 use crate::core::{CoreOptions, MonitorCore, SystemClock};
+use crate::delivery::{BACKOFF_MAX, backoff};
 use crate::email::SmtpMailer;
 use crate::http::{MonitorHttpState, build_local_router, build_router};
 use crate::poller::HttpNodeFetcher;
@@ -26,6 +28,8 @@ use crate::storage::{Retention, Storage, StorageError};
 use crate::telegram::TelegramNotifier;
 
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// Time between two requests for messages, should Telegram ever answer them at once.
+const LISTEN_AGAIN: Duration = Duration::from_secs(1);
 const SETUP_CODE_HOURS: i64 = 24;
 /// How long open requests may take to finish after a stop signal.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -103,6 +107,7 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
     let mut polling = tokio::spawn(poll_forever(Arc::clone(&core)));
     let mut telegram = tokio::spawn(deliver_forever(Arc::clone(&core), Channel::Telegram));
     let mut email = tokio::spawn(deliver_forever(Arc::clone(&core), Channel::Email));
+    let mut commands = tokio::spawn(answer_forever(Arc::clone(&core)));
     tokio::spawn(feed_watchdog(Arc::clone(&core)));
     info!(
         bind = %cfg.bind,
@@ -125,6 +130,7 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
         _ = &mut polling => Some("the poll loop"),
         _ = &mut telegram => Some("the Telegram loop"),
         _ = &mut email => Some("the email loop"),
+        _ = &mut commands => Some("the Telegram command loop"),
         _ = &mut web => Some("the web server"),
         () = local_ended => Some("the local socket"),
     };
@@ -138,6 +144,7 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
     polling.abort();
     telegram.abort();
     email.abort();
+    commands.abort();
     let _ = stop.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, web).await;
     Ok(())
@@ -289,6 +296,44 @@ async fn deliver_forever(core: Arc<MonitorCore>, channel: Channel) {
             warn!("{} not delivered, will retry: {e}", channel.label());
         }
         core.delivery_due(channel).await;
+    }
+}
+
+/// Answers people who write to the Telegram bot. This runs apart from the delivery, so
+/// that a fault here never holds up an alert.
+async fn answer_forever(core: Arc<MonitorCore>) {
+    let changed = || core.hearing.changed.notified();
+    let mut failures = 0;
+    let mut told = String::new();
+    loop {
+        let wait = tokio::select! {
+            result = core.answer_commands() => match result {
+                Ok(heard) => {
+                    failures = 0;
+                    told.clear();
+                    match heard {
+                        // The next request also tells Telegram that they arrived.
+                        Heard::Messages => Duration::ZERO,
+                        Heard::Nothing => LISTEN_AGAIN,
+                        Heard::Off => BACKOFF_MAX,
+                    }
+                }
+                Err(e) => {
+                    let wait = backoff(failures, &e);
+                    failures += 1;
+                    if e.message != told {
+                        warn!("Telegram commands not answered, will retry: {}", e.message);
+                        told = e.message;
+                    }
+                    wait
+                }
+            },
+            () = changed() => Duration::ZERO,
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = changed() => failures = 0,
+        }
     }
 }
 
