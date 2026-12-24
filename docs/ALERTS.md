@@ -63,9 +63,6 @@ host - Readings of one machine
 
 **The bot does not answer?** In a group, write `/status@your_bot_name`. If that does not help, look into the log with `journalctl -u seebeck-monitor`. "Conflict" there means that another program uses the same bot.
 
-> [!NOTE]
-> Telegram has been tested only with a stand-in for its server. No real message has been sent yet.
-
 ## Email
 
 Seebeck sends email through a mailbox you already have. Open **Settings → Email** and enter the mail server, your username and password, and who gets the alerts. Switch on **Send alarms**. **Save and send a test** shows at once whether it works.

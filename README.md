@@ -247,7 +247,7 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | Several machines together | Tested with simulated machines. Four real ones have just started |
 | ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
-| Telegram | Built in, no real message sent yet |
+| Telegram | **Tested** with a real bot: the test message arrives, and it answers commands. Alerts themselves were tested only with a stand-in for Telegram |
 | Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
 | Windows x86-64 | Planned after Linux is stable |
 
