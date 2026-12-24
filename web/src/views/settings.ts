@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { redrawView, refresh } from "../app";
-import { confirmDialog, field, isChecked, openDialog } from "../dialog";
+import { confirmDialog, field, isChecked, mayLeave, openDialog } from "../dialog";
 import { byId, flag, html, toast, type Html } from "../dom";
 import { count, statusPill } from "../format";
 import { addHost, hostFields } from "../hosts";
@@ -17,7 +17,7 @@ import type { AlarmPolicy, EmailEncryption, NodeConfigEntry, NodeConfigUpsert } 
 import { can, state } from "../state";
 import type { View } from "../view";
 
-export type SettingsTab = "alarms" | "telegram" | "email" | "nodes";
+type SettingsTab = "alarms" | "telegram" | "email" | "nodes";
 
 const TABS: { id: SettingsTab; label: string; permission: Parameters<typeof can>[0] }[] = [
   { id: "alarms", label: "Alarms", permission: "manage_alarms" },
@@ -31,10 +31,6 @@ let tab: SettingsTab = "alarms";
 let alarmHost: string | null = null;
 /** The limits as the form on the page showed them, to tell what was edited. */
 let shownPolicy: AlarmPolicy | null = null;
-
-export function openTab(id: SettingsTab): void {
-  tab = id;
-}
 
 // ---- Alarms --------------------------------------------------------------
 
@@ -58,7 +54,7 @@ function alarmsForm(): Html {
   const toggle = (name: string, on: boolean) => html`
     <label class="check-label ${changed.has(name) && "changed"}"><input type="checkbox" name="${name}"${flag("checked", on)} /> On</label>`;
 
-  return html`<form class="form-section" data-form="alarms">
+  return html`<form class="form-section" data-form="alarms" data-unsaved="Alarm limits">
     <div class="inline-row">
       <div class="field"><label for="alarmHost">Limits for</label>
         <select id="alarmHost" data-change="alarmHost">
@@ -129,7 +125,7 @@ async function saveAlarms(form: HTMLFormElement): Promise<void> {
 function telegramForm(): Html {
   const t = state.settings.telegram;
   if (!t) return html`<div class="empty-state">Loading…</div>`;
-  return html`<form class="form-section" data-form="telegram">
+  return html`<form class="form-section" data-form="telegram" data-unsaved="Telegram settings">
     <div class="card-box">
       <h4><span>Telegram</span>
         <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", t.enabled)} /> Send alarms</label></h4>
@@ -178,7 +174,7 @@ const ENCRYPTION: { id: EmailEncryption; label: string; port: number }[] = [
 function emailForm(): Html {
   const e = state.settings.email;
   if (!e) return html`<div class="empty-state">Loading…</div>`;
-  return html`<form class="form-section" data-form="email">
+  return html`<form class="form-section" data-form="email" data-unsaved="Email settings">
     <div class="card-box">
       <h4><span>Email through your own mailbox</span>
         <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", e.enabled)} /> Send alarms</label></h4>
@@ -349,16 +345,21 @@ export const settings: View = {
   live: { nodes: nodeTable },
   actions: {
     tab: async (el) => {
-      openTab(el.dataset.tab as SettingsTab);
+      if (!(await mayLeave())) return;
+      tab = el.dataset.tab as SettingsTab;
       await refresh();
       redrawView();
     },
-    alarmHost: (el) => {
-      alarmHost = (el as HTMLSelectElement).value || null;
-      redrawView();
+    alarmHost: async (el) => {
+      const select = el as HTMLSelectElement;
+      const chosen = select.value || null;
+      if (await mayLeave()) {
+        alarmHost = chosen;
+        redrawView();
+      } else select.value = alarmHost ?? "";
     },
     followFleet: async () => {
-      if (alarmHost === null) return;
+      if (alarmHost === null || !(await mayLeave())) return;
       await api.deleteHostAlarms(alarmHost);
       toast(`${alarmHost} follows the limits for all hosts`);
       await refresh();

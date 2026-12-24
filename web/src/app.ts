@@ -1,6 +1,7 @@
 import { requireAccount } from "./account";
 import { addressOf, readAddress } from "./address";
 import { api, ApiError } from "./api";
+import { mayLeave } from "./dialog";
 import { byId, errorText, flag, html, show, type Html } from "./dom";
 import { duration } from "./format";
 import { SOURCE_URL } from "./source";
@@ -10,7 +11,7 @@ import { agents } from "./views/agents";
 import { alerts } from "./views/alerts";
 import { dashboard } from "./views/dashboard";
 import { hostPage } from "./views/host";
-import { openTab, settings, type SettingsTab } from "./views/settings";
+import { settings } from "./views/settings";
 import { usersView } from "./views/users";
 
 export const VIEWS: Record<ViewId, View> = { dashboard, host: hostPage, alerts, settings, users: usersView, agents };
@@ -24,7 +25,8 @@ export function followAddress(): void {
   Object.assign(state, readAddress(location.search));
 }
 
-function go(view: ViewId, host: string | null): Promise<void> {
+async function go(view: ViewId, host: string | null): Promise<void> {
+  if (!(await mayLeave())) return;
   Object.assign(state, { view, host });
   history.pushState(null, "", addressOf(view, host));
   redrawView();
@@ -32,8 +34,7 @@ function go(view: ViewId, host: string | null): Promise<void> {
   return refresh();
 }
 
-export function showView(view: ViewId, tab?: SettingsTab): Promise<void> {
-  if (tab) openTab(tab);
+export function showView(view: ViewId): Promise<void> {
   return go(view, null);
 }
 
@@ -71,10 +72,30 @@ export function redrawView(): void {
   drawn = { place: place(), audience: audience(), signedIn: !!state.auth?.user };
   byId("view").innerHTML = frame().text;
   document.title = `${currentView().title} · Seebeck`;
-  draw();
+  drawParts();
 }
 
+/** The part of the page that somebody is probably reading. */
+function partInView(): Element | undefined {
+  const parts = [...byId("view").querySelectorAll("[data-live]")].map((el) => ({ el, top: el.getBoundingClientRect().top }));
+  const begins = parts.find(({ top }) => top >= 0 && top < innerHeight);
+  return (begins ?? parts.filter(({ top }) => top < 0).at(-1))?.el;
+}
+
+/**
+ * Draws what has changed. If a part above grows, such as the list of alarms, the page
+ * scrolls along, so that what somebody reads stays where it is. Only at the very top
+ * may a new alarm push the rest down, because there it has to be seen.
+ */
 function draw(): void {
+  const reading = scrollY > 0 ? partInView() : undefined;
+  const before = reading?.getBoundingClientRect().top ?? 0;
+  drawParts();
+  const moved = reading ? reading.getBoundingClientRect().top - before : 0;
+  if (moved !== 0) scrollBy(0, moved);
+}
+
+function drawParts(): void {
   show(byId("rail"), rail());
   show(byId("topbar"), topbar());
   show(byId("banner"), banner());

@@ -5,7 +5,7 @@ import { diskSources, fullness } from "./disks";
 import { byId } from "./dom";
 import type { FleetGpuEntry, HostDisks, HostRollup, ThresholdPair } from "./protocol.gen";
 import { policyOf, visibleDisks, visibleGpus, visibleHosts, type LevelKey } from "./readings";
-import { windowSeconds, type Series } from "./series";
+import { retryAfter, since, windowSeconds, type Series } from "./series";
 import { state } from "./state";
 
 const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; limit?: LevelKey }> = {
@@ -50,10 +50,19 @@ export interface Slot {
   chosen: string;
   loaded: string;
   loadedAt: number;
+  /** How many times in a row something could not be loaded. */
+  failures: number;
   data: ChartData | null;
 }
 
-export const newSlot = (id: string, chosen: string): Slot => ({ id, chosen, loaded: "", loadedAt: 0, data: null });
+export const newSlot = (id: string, chosen: string): Slot => ({ id, chosen, loaded: "", loadedAt: 0, failures: 0, data: null });
+
+let hurriedAt = 0;
+
+/** Lets the next refresh ask at once for what could not be loaded. */
+export function hurry(): void {
+  hurriedAt = Date.now();
+}
 
 export function drawSlots(slots: Slot[]): void {
   for (const slot of slots) if (slot.data) drawChart(byId(slot.id), slot.data);
@@ -125,8 +134,10 @@ export async function loadChart(slot: Slot): Promise<void> {
   const label = (s: Source) => (host === null ? s.label : s.label.slice(host.length + 1));
   const windowSec = windowSeconds(state.window);
   const what = JSON.stringify([slot.chosen, state.window, wanted.map((s) => s.key), limits(metrics)]);
+  const failures = slot.loaded === what ? slot.failures : 0;
   // A new point appears once per bucket, so asking more often shows nothing new.
-  const fresh = Date.now() - slot.loadedAt < Math.max(10, windowSec / POINTS) * 1000;
+  const wait = failures > 0 ? retryAfter(failures) : Math.max(10, windowSec / POINTS);
+  const fresh = Date.now() - slot.loadedAt < wait * 1000 && !(failures > 0 && hurriedAt > slot.loadedAt);
   if (slot.loaded === what && fresh) return;
 
   const results = await Promise.allSettled(
@@ -135,7 +146,13 @@ export async function loadChart(slot: Slot): Promise<void> {
       return { key: s.key, label: label(s), bucketSec: h.bucket_sec, points: h.points };
     })
   );
-  const series = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const end = new Date(summary.generated_at);
+  // A line that could not be updated stays as it was, as long as the period is the same.
+  const before = slot.data?.windowSec === windowSec ? since(slot.data.series, end.getTime() - windowSec * 1000) : [];
+  const series = results.flatMap((r, i) =>
+    r.status === "fulfilled" ? [r.value] : before.filter((s) => s.key === wanted[i].key)
+  );
+  const failed = results.filter((r) => r.status === "rejected").length;
   const measured = metrics.filter((m) => wanted.some((s) => s.metric === m && series.some((x) => x.key === s.key && x.points.length > 0)));
   slot.data = {
     allKeys: all.map((s) => s.key),
@@ -146,9 +163,11 @@ export async function loadChart(slot: Slot): Promise<void> {
     // The limit of something this machine does not measure would only confuse.
     limits: limits(metrics).filter(({ metric }) => measured.includes(metric)),
     windowSec,
-    end: new Date(summary.generated_at),
-    incomplete: results.some((r) => r.status === "rejected"),
+    end,
+    failed,
+    total: wanted.length,
   };
   slot.loaded = what;
   slot.loadedAt = Date.now();
+  slot.failures = failed > 0 ? failures + 1 : 0;
 }

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { addressOf, readAddress } from "../src/address.ts";
+import { tally, tallyText } from "../src/alarms.ts";
 import { diskAlert, diskSources, fullest, fullness, shortened, size } from "../src/disks.ts";
 import { flag, html } from "../src/dom.ts";
+import { isEdited } from "../src/forms.ts";
 import {
   changedFields,
   editOverride,
@@ -13,7 +15,7 @@ import {
   policyDifferences,
   readPolicy,
 } from "../src/policy.ts";
-import { axisTicks, colorSlots, periods, segments, windowSeconds } from "../src/series.ts";
+import { axisTicks, colorSlots, periods, retryAfter, segments, since, windowSeconds } from "../src/series.ts";
 import { SOURCE_URL } from "../src/source.ts";
 
 const at = (sec: number) => ({ ts: new Date(sec * 1000).toISOString(), value: 1, min: 1, max: 1 });
@@ -199,4 +201,39 @@ test("a host has its own address, and alert messages link to it", () => {
     const address = addressOf(view, host);
     assert.deepEqual(readAddress(new URL(address, "http://monitor").search), { view, host });
   }
+});
+
+test("alarms are counted by severity, and silenced ones apart", () => {
+  const alarm = (severity: string, silenced = false) => ({ severity, silenced }) as never;
+  const some = tally([alarm("critical"), alarm("warning"), alarm("warning"), alarm("critical", true)]);
+  assert.deepEqual(some, { critical: 1, warning: 2, silenced: 1 });
+  assert.equal(tallyText(some), "1 critical · 2 warnings · 1 silenced");
+  assert.equal(tallyText(tally([alarm("warning")])), "1 warning");
+  assert.equal(tallyText(tally([])), "");
+});
+
+test("a history that cannot be loaded is asked for less and less often", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 50].map(retryAfter), [10, 20, 40, 80, 120, 120]);
+});
+
+test("lines that could not be updated lose what is older than the period", () => {
+  const line = { key: "a", label: "a", bucketSec: 10, points: [10, 20, 30].map(at) };
+  assert.deepEqual(since([line], 20_000)[0].points, [20, 30].map(at));
+  assert.equal(line.points.length, 3);
+});
+
+test("a form counts as edited only while something differs from how it was drawn", () => {
+  const text = { tagName: "INPUT", type: "number", name: "warn", value: "80", defaultValue: "80" };
+  const box = { tagName: "INPUT", type: "checkbox", name: "on", checked: true, defaultChecked: true, value: "on", defaultValue: "on" };
+  const options = [{ value: "tls", defaultSelected: false }, { value: "none", defaultSelected: false }];
+  const select = { tagName: "SELECT", name: "encryption", value: "tls", options };
+  const edited = (...elements: object[]) => isEdited({ elements } as never);
+  assert.equal(edited(text, box, select), false);
+  assert.equal(edited({ ...text, value: "72" }), true);
+  assert.equal(edited({ ...box, checked: false }), true);
+  // Without a chosen option the browser shows the first.
+  assert.equal(edited({ ...select, value: "none" }), true);
+  assert.equal(edited({ ...select, value: "none", options: [options[0], { ...options[1], defaultSelected: true }] }), false);
+  // What has no name is not saved either, such as the choice of the machine.
+  assert.equal(edited({ ...text, name: "", value: "72" }), false);
 });

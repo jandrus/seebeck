@@ -11,9 +11,31 @@ Seebeck compares every new reading with your limits. It sends alerts by Telegram
 ## Telegram
 
 1. In Telegram, write to **@BotFather** and create a bot. You get a token.
-2. Start a chat with your bot, or add it to a group. Find out the ID of that chat. The ID of a group is negative.
+2. [Find out the ID](#find-out-the-chat-id) of the chat that gets the alerts.
 3. On the web page, open **Settings → Telegram**. Enter the token and the chat ID, and switch on **Send alarms**.
 4. Choose **Save and send a test**.
+
+The bot only sends. It does not answer messages or commands.
+
+### Find out the chat ID
+
+1. Open your bot in Telegram, by the username you gave it. Tap **Start** and send it any message.
+2. Open this address in a private browser window, with your token in place of `<TOKEN>`. The word `bot` stays directly in front of it:
+
+   ```
+   https://api.telegram.org/bot<TOKEN>/getUpdates
+   ```
+
+3. Look for `"chat":{"id":123456789`. The number is the chat ID.
+
+**For a group,** add the bot to it and send `/start@your_bot_name` there, because bots do not see ordinary messages in a group. Use the ID of the entry with the type `group` or `supergroup`. It is negative, and the minus sign belongs to it.
+
+| Answer | What to do |
+|---|---|
+| `"result":[]` | The token is right, but there is no message yet. It can take a few minutes to appear, so reload the page now and then. If it stays empty, open the same address with `getMe` at the end. It names the bot that the token belongs to. |
+| `401 Unauthorized` or `404 Not Found` | The token is wrong, or `bot` is missing in front of it. |
+
+Treat the token like a password: whoever has it controls the bot.
 
 > [!NOTE]
 > Telegram has been tested only with a stand-in for its server. No real message has been sent yet.

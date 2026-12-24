@@ -13,12 +13,16 @@ export interface ChartData {
   windowSec: number;
   /** The right edge: when the monitor sent this data. */
   end: Date;
-  incomplete: boolean;
+  /** How many of all lines could not be loaded or updated this time. */
+  failed: number;
+  total: number;
 }
 
 const HEIGHT = 200;
 const MARGIN = { left: 46, right: 12, top: 14, bottom: 24 };
 const TOOLTIP_ROWS = 10;
+/** How far a finger moves sideways before it reads values instead of scrolling the page. */
+const SWIPE = 10;
 
 const drawn = new WeakMap<HTMLElement, ChartData>();
 const resized = new ResizeObserver((entries) => {
@@ -28,14 +32,37 @@ const resized = new ResizeObserver((entries) => {
   }
 });
 
+/** The chart that a finger has read last. Unlike a mouse, a finger leaves it at once. */
+let touched: HTMLElement | null = null;
+document.addEventListener("pointerdown", (e) => {
+  if (!touched || touched.contains(e.target as Node)) return;
+  point(touched, null);
+  touched = null;
+});
+
+function listen(el: HTMLElement): void {
+  let from = 0;
+  const read = (e: MouseEvent) => {
+    touched = el;
+    point(el, e.clientX);
+  };
+  el.addEventListener("pointerdown", (e) => (from = e.clientX));
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch" || Math.abs(e.clientX - from) > SWIPE) read(e);
+  });
+  el.addEventListener("click", read);
+  el.addEventListener("pointerleave", (e) => {
+    if (e.pointerType !== "touch") point(el, null);
+  });
+  el.addEventListener("keydown", (e) => step(el, e));
+  el.addEventListener("focusout", () => point(el, null));
+}
+
 /** Draws a line chart that fills the width of `el`. */
 export function drawChart(el: HTMLElement, data: ChartData): void {
   if (!drawn.has(el)) {
     resized.observe(el);
-    el.addEventListener("pointermove", (e) => point(el, e.clientX));
-    el.addEventListener("pointerleave", () => point(el, null));
-    el.addEventListener("keydown", (e) => step(el, e));
-    el.addEventListener("focusout", () => point(el, null));
+    listen(el);
   }
   drawn.set(el, data);
   draw(el, data);
@@ -46,7 +73,7 @@ function color(slot: number | null | undefined): string {
 }
 
 function scales(el: HTMLElement, data: ChartData) {
-  const width = Math.max(280, el.clientWidth);
+  const width = Math.max(180, el.clientWidth);
   const values = data.series.flatMap((s) => s.points.flatMap((p) => [p.min, p.max]));
   const limits = data.limits.map((l) => l.value);
   const ticks = axisTicks([...values, ...limits], ...data.range);
@@ -65,12 +92,14 @@ function scales(el: HTMLElement, data: ChartData) {
   };
 }
 
+const AGAIN = "Choose Refresh to try again now.";
+
 function draw(el: HTMLElement, data: ChartData): void {
   // What somebody is reading stays marked when new readings arrive.
   const { at } = el.dataset;
   const withData = data.series.filter((s) => s.points.length > 0);
   if (withData.length === 0) {
-    show(el, html`<div class="empty-state">No readings in this period.</div>`);
+    show(el, html`<div class="empty-state">${data.failed > 0 ? `The history could not be loaded. ${AGAIN}` : "No readings in this period."}</div>`);
     return;
   }
   const { width, right, bottom, ticks, start, x, y } = scales(el, data);
@@ -81,9 +110,10 @@ function draw(el: HTMLElement, data: ChartData): void {
     (value) => html`<line class="grid" x1="${MARGIN.left}" x2="${right}" y1="${px(y(value))}" y2="${px(y(value))}"/>
       <text x="${MARGIN.left - 6}" y="${px(y(value) + 3.5)}" text-anchor="end">${value}${data.unit}</text>`
   );
-  const dates = [0, 1, 2, 3].map((i) => {
-    const at = start + (data.windowSec * 1000 * i) / 3;
-    const anchor = i === 0 ? "start" : i === 3 ? "end" : "middle";
+  const gaps = width < 230 ? 1 : width < 320 ? 2 : 3;
+  const dates = Array.from({ length: gaps + 1 }, (_, i) => {
+    const at = start + (data.windowSec * 1000 * i) / gaps;
+    const anchor = i === 0 ? "start" : i === gaps ? "end" : "middle";
     return html`<text x="${px(x(at))}" y="${HEIGHT - 6}" text-anchor="${anchor}">${tick(at, data.windowSec)}</text>`;
   });
   // The higher limit is named above its line and the lower one below, so they never meet.
@@ -138,8 +168,8 @@ function draw(el: HTMLElement, data: ChartData): void {
           </tbody>
         </table>
       </div>
-      ${rest > 0 && html`<p class="note">${rest} more in grey. Point at the chart to read them.</p>`}
-      ${data.incomplete && html`<p class="note">Some of the history could not be loaded.</p>`}`
+      ${rest > 0 && html`<p class="note">${rest} more in grey. Tap or point at the chart to read them.</p>`}
+      ${data.failed > 0 && html`<p class="note" role="status">▲ ${data.failed < data.total ? `${data.failed} of ${data.total} lines` : "The history"} could not be updated. ${AGAIN}</p>`}`
   );
   const svg = el.querySelector("svg");
   if (at && svg) point(el, svg.getBoundingClientRect().left + x(Number(at)));
@@ -200,6 +230,7 @@ function point(el: HTMLElement, clientX: number | null): void {
 }
 
 function step(el: HTMLElement, event: KeyboardEvent): void {
+  if (event.key === "Escape") return point(el, null);
   const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   const data = drawn.get(el);
   const svg = el.querySelector("svg");

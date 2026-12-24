@@ -4,7 +4,7 @@ import { field } from "../dialog";
 import { html, toast, type Html } from "../dom";
 import { count, dateTime, duration, KIND_LABELS, RESOLUTION_LABELS } from "../format";
 import type { AlertConditionKind, AlertEvent } from "../protocol.gen";
-import { hostLink } from "../readings";
+import { hostLink, lasting, notKnown } from "../readings";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -15,20 +15,21 @@ function severityPill(severity: AlertEvent["severity"]): Html {
 }
 
 function firing(): Html {
-  const alarms = state.summary?.anomalies ?? [];
+  if (!state.summary) return notKnown();
+  const alarms = state.summary.anomalies;
   if (alarms.length === 0) return html`<div class="empty-state">No active alarms.</div>`;
   return html`<table>
     <thead><tr><th>Severity</th><th>Host</th><th>Condition</th><th>Message</th><th>Since</th></tr></thead>
     <tbody>
       ${alarms.map(
-        (a) => html`<tr class="${a.silenced && "old"}">
+        (a) => html`<tr class="${a.silenced && "old"} opens">
           <td>${severityPill(a.severity)}
             ${a.silenced && html`<span class="pill muted">Silenced</span>`}
             ${a.no_data && html`<span class="pill muted">No current reading</span>`}</td>
           <td>${hostLink(a.host, `firing-${a.kind}-${a.device_id ?? ""}`)}</td>
           <td>${KIND_LABELS[a.kind]}</td>
           <td class="wrap">${a.message}</td>
-          <td class="note">${dateTime(a.since)}</td>
+          <td class="note">${dateTime(a.since)}<br>${lasting(a)}</td>
         </tr>`
       )}
     </tbody>
@@ -36,6 +37,7 @@ function firing(): Html {
 }
 
 function silences(): Html {
+  if (!state.summary) return notKnown();
   if (state.silences.length === 0) return html`<div class="empty-state">No active silences.</div>`;
   return html`<table>
     <thead><tr><th>Host</th><th>Condition</th><th>Reason</th><th>Created by</th><th>Ends</th><th></th></tr></thead>
@@ -55,7 +57,7 @@ function silences(): Html {
 }
 
 function history(): Html {
-  if (!state.alerts) return html`<div class="empty-state">Loading…</div>`;
+  if (!state.alerts) return notKnown();
   return pastAlerts(state.alerts.filter((a) => a.state === "resolved"));
 }
 
@@ -68,7 +70,7 @@ export function pastAlerts(past: AlertEvent[]): Html {
     <tbody>
       ${past.map((a) => {
         const lasted = a.resolved_at && (Date.parse(a.resolved_at) - Date.parse(a.started_at)) / 1000;
-        return html`<tr>
+        return html`<tr class="${everyHost && "opens"}">
           <td>${severityPill(a.severity)}</td>
           ${everyHost && html`<td>${hostLink(a.host, `past-${a.id}`)}</td>`}
           <td>${KIND_LABELS[a.kind]}</td>

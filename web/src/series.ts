@@ -25,6 +25,16 @@ export function colorSlots(all: string[], visible: string[]): Map<string, number
   return slots;
 }
 
+/** The lines without what is older than `start`, in milliseconds. */
+export function since(series: Series[], start: number): Series[] {
+  return series.map((s) => ({ ...s, points: s.points.filter((p) => Date.parse(p.ts) >= start) }));
+}
+
+/** Seconds to wait after a history could not be loaded for this many times in a row. */
+export function retryAfter(failures: number): number {
+  return Math.min(120, 10 * 2 ** (failures - 1));
+}
+
 /** Splits a series where readings are missing, so a line never bridges an outage. */
 export function segments(points: HistoryPoint[], bucketSec: number): HistoryPoint[][] {
   const times = points.map((p) => Date.parse(p.ts));

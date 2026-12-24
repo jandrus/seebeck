@@ -2,7 +2,7 @@
 import { addressOf } from "./address";
 import { diskAlert, fullness, shortened, size } from "./disks";
 import { html, type Html } from "./dom";
-import { gib, isReporting, KIND_LABELS, statusPill } from "./format";
+import { dateTime, duration, gib, isReporting, KIND_LABELS, statusPill } from "./format";
 import type {
   AlarmPolicy,
   AlertConditionKind,
@@ -68,6 +68,10 @@ export function severity(
   return value >= pair.crit ? "critical" : "warning";
 }
 
+/** Stands where data is missing, so that an empty list is not taken for good news. */
+export const notKnown = (): Html =>
+  html`<div class="empty-state">${state.failure ? "Not known. The data could not be loaded." : "Loading…"}</div>`;
+
 export const gpuName = (g: FleetGpuEntry) => `GPU ${g.index} (${g.model})`;
 const PILL = { warning: "warn", critical: "crit" };
 
@@ -95,13 +99,24 @@ export function amount(used: number | null | undefined, total: number | null | u
   return used != null && total ? `${gib(used)} / ${gib(total)}` : undefined;
 }
 
-/** One of the large numbers at the top of a page. */
-export function card(label: string, level: AlertSeverity | null | undefined, value: Html | string, sub: string): Html {
-  return html`<div class="kpi-card ${level && PILL[level]}">
-    <div class="kpi-label">${label}</div>
+/** One of the large numbers at the top of a page. It can lead to a host or to the alerts. */
+export function card(
+  label: string,
+  level: AlertSeverity | null | undefined,
+  value: Html | string,
+  sub: string,
+  leadsTo?: { host: string } | "alerts" | false
+): Html {
+  const look = html`kpi-card ${level && PILL[level]}`;
+  const content = html`<div class="kpi-label">${label}</div>
     <div class="kpi-val">${value}</div>
-    <div class="kpi-sub" title="${sub}">${sub}</div>
-  </div>`;
+    <div class="kpi-sub" title="${sub}">${sub}</div>`;
+  if (!leadsTo) return html`<div class="${look}">${content}</div>`;
+  const link =
+    leadsTo === "alerts"
+      ? html`href="${addressOf("alerts", null)}" data-action="view" data-view="alerts"`
+      : html`href="${addressOf("host", leadsTo.host)}" data-action="host" data-host="${leadsTo.host}"`;
+  return html`<a class="${look}" ${link} data-key="card-${label}">${content}</a>`;
 }
 
 // ---- Tables --------------------------------------------------------------
@@ -111,12 +126,16 @@ export function hostLink(host: string, place: string): Html {
   return html`<a class="link" href="${addressOf("host", host)}" data-action="host" data-host="${host}" data-key="${place}-${host}">${host}</a>`;
 }
 
+/** Where a click in a row opens the page of its host. On that page it has nothing to open. */
+const opens = () => state.host === null && "opens";
+
 /** The page of a host does not repeat its name in every row. */
 const hostHead = () => state.host === null && html`<th>Host</th>`;
 const hostCell = (host: string, status: HostStatus, place: string) =>
   state.host === null && html`<td>${hostLink(host, place)} ${!isReporting(status) && statusPill(status)}</td>`;
 
 export function gpuTable(): Html {
+  if (!state.summary) return notKnown();
   const gpus = visibleGpus();
   if (gpus.length === 0) return html`<div class="empty-state">${state.host === null ? "No GPUs match the filters." : "No GPUs."}</div>`;
   return html`<table>
@@ -127,7 +146,7 @@ export function gpuTable(): Html {
         const hotspot = at("gpu_hotspot_temp", g.hotspot_temp_c);
         const temp = at("gpu_temp", g.temp_c);
         const asleep = g.power_state === "suspended";
-        return html`<tr class="${temp === "critical" && "row-crit"} ${!isReporting(g.host_status) && "old"}">
+        return html`<tr class="${temp === "critical" && "row-crit"} ${!isReporting(g.host_status) && "old"} ${opens()}">
           ${hostCell(g.host, g.host_status, `gpu${g.index}`)}
           <td><span class="vbadge ${g.vendor}">${g.vendor.toUpperCase()}</span>${g.index} · ${g.model}
             ${asleep && html`<span class="pill muted">Asleep</span>`}</td>
@@ -157,7 +176,8 @@ function unknownDisks(part: "filesystems" | "nvme"): Html | false {
 }
 
 export function diskTable(): Html {
-  const alerts = state.summary?.anomalies ?? [];
+  if (!state.summary) return notKnown();
+  const alerts = state.summary.anomalies;
   const rows = visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f })));
   if (rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
   return html`<table>
@@ -166,7 +186,7 @@ export function diskTable(): Html {
       ${rows.map(({ d, f }) => {
         const space = diskAlert(alerts, d.host, "disk_space", f.id);
         const inodes = diskAlert(alerts, d.host, "disk_inodes", f.id);
-        return html`<tr class="${space === "critical" && "row-crit"} ${!isReporting(d.status) && "old"}">
+        return html`<tr class="${space === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, f.id)}
           <td class="path" title="${f.path}">${shortened(f.path)}</td>
           <td>${gauge(f.used_pct, space, "disk")}</td>
@@ -186,6 +206,7 @@ export function diskTable(): Html {
 }
 
 export function driveTable(): Html {
+  if (!state.summary) return notKnown();
   const rows = visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n })));
   if (rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
   return html`<table>
@@ -193,7 +214,7 @@ export function driveTable(): Html {
     <tbody>
       ${rows.map(({ d, n }) => {
         const level = severity(d.host, "nvme_temp", n.temp_c, n);
-        return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"}">
+        return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, n.id)}
           <td>${n.name}</td>
           <td>${temperature(n.temp_c, level)}</td>
@@ -205,10 +226,17 @@ export function driveTable(): Html {
   </table>${unknownDisks("nvme")}`;
 }
 
+/** How long an alarm has lasted, by the clock of the monitor. */
+export function lasting({ since }: AnomalyItem): Html {
+  const now = Date.parse(state.summary?.generated_at ?? since);
+  const sec = Math.max(0, (now - Date.parse(since)) / 1000);
+  return html`<span class="note" title="Since ${dateTime(since)}">for ${duration(sec)}</span>`;
+}
+
 /** The active alarms, or the first few of them. */
 export function alarmList(longest = Infinity): Html {
   const summary = state.summary;
-  if (!summary) return html``;
+  if (!summary) return notKnown();
   const alarms = summary.anomalies.filter((a) => state.host === null || a.host === state.host);
   if (alarms.length === 0) {
     const quiet = {
@@ -221,15 +249,16 @@ export function alarmList(longest = Infinity): Html {
   }
   return html`<div class="alert-list">
     ${alarms.slice(0, longest).map(
-      (a) => html`<div class="alert-item ${a.severity}">
+      (a) => html`<div class="alert-item ${a.severity} ${opens()}">
         <div class="alert-head">
           <strong>${state.host === null && html`${hostLink(a.host, `alarm-${a.kind}-${a.device_id ?? ""}`)} · `}${KIND_LABELS[a.kind]}</strong>
+          ${lasting(a)}
           <span class="pill ${a.silenced ? "muted" : PILL[a.severity]}">${a.silenced ? "Silenced" : a.severity === "critical" ? "Critical" : "Warning"}</span>
         </div>
         <div class="note wrap">${a.message}${a.no_data && " (no current reading)"}</div>
-        ${can("manage_silences") && !a.silenced && html`<button class="btn small" data-action="mute" data-host="${a.host}">Mute host for 1 h</button>`}
+        ${can("manage_silences") && !a.silenced && html`<button class="btn small" data-action="mute" data-host="${a.host}" data-key="mute-${a.host}-${a.kind}-${a.device_id ?? ""}">Mute host for 1 h</button>`}
       </div>`
     )}
-    ${alarms.length > longest && html`<button class="btn small" data-action="openAlerts">${alarms.length - longest} more</button>`}
+    ${alarms.length > longest && html`<button class="btn small" data-action="openAlerts" data-key="more">${alarms.length - longest} more</button>`}
   </div>`;
 }
