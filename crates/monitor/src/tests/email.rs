@@ -236,7 +236,7 @@ async fn each_channel_has_its_own_choice_about_the_end_of_an_alarm() {
     b.deliver_email().await;
     b.run("rig-01", 120, |_| {}).await;
     assert_eq!(b.deliver_email().await, []);
-    assert!(b.deliver().await[0].contains("RESOLVED"));
+    assert!(b.deliver().await[0].contains("Resolved"));
 }
 
 #[tokio::test]
@@ -276,7 +276,7 @@ async fn a_reminder_goes_out_while_the_other_channel_is_failing() {
     b.deliver_email().await;
     b.deliver().await;
     b.run("rig-01", 310, hot).await;
-    assert!(b.deliver().await[0].contains("STILL CRITICAL"));
+    assert!(b.deliver().await[0].contains("Still critical"));
     assert_eq!(b.core.health().notifications_pending, 1, "none for email");
 }
 
@@ -401,7 +401,7 @@ async fn a_version_2_database_keeps_what_was_announced_and_what_is_queued() {
     b.poll().await;
     let sent = b.deliver().await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].contains("WARNING: gpu temp"), "{sent:?}");
+    assert!(sent[0].contains("GPU 0 temperature"), "{sent:?}");
 
     // Email is new to both.
     b.enable_email(true);

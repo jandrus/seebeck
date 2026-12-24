@@ -33,7 +33,9 @@ impl Bench {
     async fn hear(&self, messages: Vec<Incoming>) -> Vec<String> {
         *self.notifier.inbox.lock().unwrap() = messages;
         let _ = self.core.answer_commands().await;
-        std::mem::take(&mut *self.notifier.sent.lock().unwrap())
+        let sent = std::mem::take(&mut *self.notifier.sent.lock().unwrap());
+        // Numbers stay on one line with their unit.
+        sent.iter().map(|s| s.replace('\u{a0}', " ")).collect()
     }
 
     /// The single answer to a message in the chat that gets the alerts.
@@ -64,7 +66,7 @@ async fn status_counts_the_machines_and_names_those_that_are_silent() {
     let text = b.ask("/status").await;
     assert!(text.contains("Critical"), "{text}");
     assert!(text.contains("2 of 3 machines online"), "{text}");
-    assert!(text.contains("1 active alarm\n"), "{text}");
+    assert!(text.contains("1 critical alarm\n"), "{text}");
     assert!(text.contains("Not answering: rig-03"), "{text}");
     assert!(text.contains("http://10.0.1.5:8080"), "{text}");
 }
@@ -102,11 +104,14 @@ async fn alerts_lists_the_worst_first_with_its_age() {
         b.poll().await;
     }
     let text = b.ask("/alerts").await;
-    assert!(text.contains("2 active alarms"), "{text}");
+    assert!(
+        text.contains("2 active alarms: 1 critical, 1 warning"),
+        "{text}"
+    );
     let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
     assert!(at("b-rig") < at("a-rig"), "{text}");
-    assert!(text.contains("99.0"), "{text}");
-    assert!(text.contains("for 2 min"), "{text}");
+    assert!(text.contains("99 °C"), "{text}");
+    assert!(text.contains("Critical · b-rig</b> · 2 min\n"), "{text}");
 
     let silence = CreateSilenceRequest {
         host: Some("b-rig".into()),
@@ -116,7 +121,9 @@ async fn alerts_lists_the_worst_first_with_its_age() {
     };
     b.core.create_silence(&silence, "james").unwrap();
     let text = b.ask("/alerts").await;
-    assert!(text.contains("1 active alarm, 1 muted"), "{text}");
+    assert!(text.contains("1 warning · 1 muted"), "{text}");
+    let muted = text.split("Muted (1)").nth(1).unwrap();
+    assert!(muted.contains("Critical · b-rig"), "{text}");
     assert!(!text.contains("james"), "{text}");
 }
 
@@ -150,17 +157,36 @@ async fn nodes_lists_every_machine_and_what_needs_attention_first() {
     b.core.create_node(&off).unwrap();
     b.add("b-new");
     let text = b.ask("/nodes").await;
-    assert!(text.contains("4 machines, 2 online"), "{text}");
+    assert!(text.contains("2 of 4 machines online"), "{text}");
     let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
     let order = ["rig-01", "rig-03", "b-new", "rig-02", "a-spare"].map(at);
     assert!(order.is_sorted(), "{text}");
-    let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap();
-    for part in ["Critical", "CPU 99 °C", "GPU 60 °C"] {
-        assert!(line("rig-01").contains(part), "{part}: {text}");
+    for part in [
+        "<b>Critical (1)</b>\n<b>rig-01</b> · CPU <b>99 °C</b> · GPU 60 °C\n",
+        "<b>Offline (1)</b>\n<b>rig-03</b>\n",
+        "<b>No reading yet (1)</b>\n<b>b-new</b>\n",
+        "<b>Online (1)</b>\n<b>rig-02</b> · CPU 55 °C · GPU 60 °C\n",
+        "<b>Disabled (1)</b>\n<b>a-spare</b>\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(line("rig-03").contains("Offline"), "{text}");
-    assert!(line("b-new").contains("No reading yet"), "{text}");
-    assert!(line("a-spare").contains("Disabled"), "{text}");
+}
+
+#[tokio::test]
+async fn nodes_says_why_a_machine_needs_attention() {
+    let b = Bench::with_telegram();
+    b.policy(|p| p.memory_usage_pct.for_sec = 0);
+    b.add("rig-01");
+    b.report("rig-01", |_| {});
+    b.cycle().await;
+    let text = b.ask("/nodes").await;
+    assert!(
+        text.starts_with("✅ <b>1 of 1 machines online</b>\n\n<b>rig-01</b>"),
+        "{text}"
+    );
+    b.run("rig-01", 10, |s| s.memory.usage_pct = 97.0).await;
+    let text = b.ask("/nodes").await;
+    assert!(text.contains("GPU 60 °C · memory use\n"), "{text}");
 }
 
 #[tokio::test]
@@ -187,11 +213,11 @@ async fn host_shows_the_alarms_and_readings_of_one_machine() {
     // Phones start a word with a capital letter.
     let text = b.ask("/host Rig-01").await;
     for part in [
-        "<b>rig-01</b> · Critical",
-        "99.0",
-        "CPU: 99 °C, 40% in use",
-        "Memory: 50% in use",
-        "GPU 0: 60 °C, 75% in use, memory 50% full",
+        "🚨 <b>rig-01</b> · Critical",
+        "<blockquote>🚨 <b>Critical</b> · 0 s\nCPU temperature: <b>99 °C</b>",
+        "CPU: 99 °C · 40% use",
+        "Memory: 50% use",
+        "GPU 0: 60 °C · 75% use · VRAM 50%",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -209,8 +235,11 @@ async fn host_shows_local_disks() {
     });
     b.cycle().await;
     let text = b.ask("/host rig-01").await;
-    assert!(text.contains("Disk /data: 81% full"), "{text}");
-    assert!(text.contains("nvme0: 45 °C"), "{text}");
+    assert!(
+        text.contains("<code>/data</code>: 81% full · 190.0 GiB free"),
+        "{text}"
+    );
+    assert!(text.contains("NVMe nvme0: 45 °C"), "{text}");
 }
 
 #[tokio::test]
@@ -220,7 +249,12 @@ async fn old_readings_are_marked_as_old() {
     b.clock.advance(590);
     b.cycle().await;
     let text = b.ask("/host rig-02").await;
-    assert!(text.contains("Last reading 10 min ago"), "{text}");
+    let old = text.split("<blockquote><b>Last reading · 10 min ago</b>\n");
+    let old = old.last().unwrap().split("</blockquote>").next().unwrap();
+    assert!(
+        old.contains("CPU: 55 °C") && old.contains("GPU 1"),
+        "{text}"
+    );
     let text = b.ask("/host rig-03").await;
     assert!(text.contains("No reading yet"), "{text}");
     assert!(!text.contains("CPU"), "{text}");
@@ -304,8 +338,9 @@ async fn long_answers_are_cut_between_alarms_and_say_so() {
         assert!(text.contains(" more"), "{question}: {text}");
         assert!(text.contains("&lt;&amp;&gt;"), "{question}: {text}");
         assert!(!text.contains("<&>"), "{question}: {text}");
-        for tag in ["b", "code", "a"] {
-            let open = text.matches(&format!("<{tag}")).count();
+        for tag in ["b", "code", "a", "blockquote"] {
+            let open = text.matches(&format!("<{tag}>")).count()
+                + text.matches(&format!("<{tag} ")).count();
             let close = text.matches(&format!("</{tag}>")).count();
             assert_eq!(open, close, "{question} <{tag}>: {text}");
         }
@@ -354,6 +389,35 @@ async fn alerts_go_out_while_commands_cannot_be_fetched() {
         b.core.health().problems.is_empty(),
         "monitoring itself works"
     );
+}
+
+/// Telegram makes a command of every word that begins with a slash, except in code.
+#[tokio::test]
+async fn folders_do_not_become_commands() {
+    let b = Bench::with_telegram();
+    b.policy(|p| p.disk_used_pct.for_sec = 0);
+    b.add("rig-01");
+    let bad = |s: &mut NodeSnapshot| {
+        let disks = vec![filesystem("/", 40.0), filesystem("/data", 99.0)];
+        s.filesystems = filesystems(s.collected_at, disks);
+        let mut error = sensor_error("read_error");
+        error.message = "/home: Input/output error".into();
+        s.sensor_errors = vec![error];
+    };
+    b.run("rig-01", 100, bad).await;
+    let mut texts = b.deliver().await;
+    for question in ["/status", "/alerts", "/nodes", "/host rig-01"] {
+        texts.push(b.ask(question).await);
+    }
+    for text in texts {
+        let outside: String = text
+            .split("<code>")
+            .map(|part| part.split_once("</code>").map_or(part, |(_, rest)| rest))
+            .collect();
+        for word in ["/data", "/home"] {
+            assert!(!outside.contains(word), "{word}: {text}");
+        }
+    }
 }
 
 /// The next request tells Telegram that they arrived, so it must not wait.

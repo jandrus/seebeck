@@ -25,18 +25,10 @@ pub struct Batch<T> {
     pub message: T,
 }
 
-pub fn icon(n: &QueuedNotification) -> &'static str {
-    match n.kind {
-        NotificationKind::Resolved => "✅",
-        NotificationKind::Reminder => "🔁",
-        _ => alarm_icon(n.event.kind, n.event.severity),
-    }
-}
-
+/// The words beside it say the same, for those who cannot tell the pictures apart.
 pub fn alarm_icon(kind: AlertConditionKind, severity: AlertSeverity) -> &'static str {
     match (kind, severity) {
         (AlertConditionKind::HostOffline, _) => "🔴",
-        (AlertConditionKind::SensorError | AlertConditionKind::HardwareDropped, _) => "⚠️",
         (_, AlertSeverity::Critical) => "🚨",
         (_, AlertSeverity::Warning) => "⚠️",
     }
@@ -75,8 +67,19 @@ pub fn times(n: &QueuedNotification) -> String {
     }
 }
 
-fn local(t: Timestamp) -> String {
+pub fn local(t: Timestamp) -> String {
     day_and_time(t, TimeZone::system())
+}
+
+/// From one time to another. The day is named once if it is the same.
+pub fn span(start: Timestamp, end: Timestamp, zone: TimeZone) -> String {
+    let (start, end) = (
+        start.to_zoned_datetime(zone.clone()),
+        end.to_zoned_datetime(zone),
+    );
+    let same_day = start.date() == end.date();
+    let end = end.strftime(if same_day { "%H:%M" } else { "%d %b %H:%M" });
+    format!("{} – {end}", start.strftime("%d %b %H:%M"))
 }
 
 pub fn day_and_time(t: Timestamp, zone: TimeZone) -> String {

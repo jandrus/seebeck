@@ -25,6 +25,7 @@ collection before claiming Windows support.
   - **Alert rules:** missing data is never good news. Only a fresh reading resolves an alert. An alert change and its notifications are written in one transaction.
   - **Channels:** Telegram and email each have their own queue, retries and record of what they announced (`Channel`). One failing never delays or silences the other.
   - **Telegram commands** (`commands.rs`) only read, are answered only in the configured chat, and show no more than `ReadScope::of(None)`. The list in `README.md` and `docs/ALERTS.md` must match `COMMANDS`; a test compares them.
+  - **Telegram texts** (`wording.rs`) are put together from the fields of an alarm, with the part and its reading in the first two lines. Changing a sentence in `rules.rs` can break that; `tests/wording.rs` covers every kind of alarm.
   - **Stored times:** SQL compares them as text, so write every one with `db_time()`, never with the date library's own format.
   - A schema change needs a migration step in `storage/` and a test that starts from the old schema (`tests/fixtures/`).
   - **Hard security invariants:** `telegram.bot_token`, the mailbox password and `users.password_hash` are NEVER returned in any `GET` response, CLI `--json` output, or MCP tool. The mailbox password is only sent to the server, port and encryption it was entered for. All MCP tools are strictly read-only (`readOnlyHint: true`). The last remaining `admin` user cannot be demoted or deleted.

@@ -72,7 +72,7 @@ async fn a_warning_that_becomes_critical_notifies_again() {
     );
     let sent = b.deliver().await;
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].contains("NOW CRITICAL"), "{}", sent[0]);
+    assert!(sent[0].contains("Now critical"), "{}", sent[0]);
     assert_eq!(b.firing().len(), 1, "it is the same incident");
 }
 
@@ -92,7 +92,7 @@ async fn going_offline_does_not_resolve_an_overheating_alert() {
     let cpu_alert = b.firing().into_iter().find(|a| a.kind == Kind::CpuTemp);
     assert!(cpu_alert.unwrap().no_data);
     let sent = b.deliver().await.concat();
-    assert!(!sent.contains("RESOLVED"), "{sent}");
+    assert!(!sent.contains("Resolved"), "{sent}");
 
     let changes = b.run("rig-01", 10, cpu(60.0)).await;
     assert!(changes.contains(&Change::Closed(Kind::CpuTemp, Recovered)));
@@ -195,7 +195,7 @@ async fn an_alert_that_outlives_its_silence_is_announced() {
     b.run("rig-01", 20, cpu(99.0)).await;
     let sent = b.deliver().await;
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].contains("CRITICAL"));
+    assert!(sent[0].contains("Critical"));
 }
 
 #[tokio::test]
@@ -232,7 +232,7 @@ async fn reminders_follow_the_interval() {
     b.run("rig-01", 290, cpu(85.0)).await;
     assert_eq!(b.deliver().await.len(), 0);
     b.run("rig-01", 10, cpu(85.0)).await;
-    assert!(b.deliver().await.concat().contains("STILL WARNING"));
+    assert!(b.deliver().await.concat().contains("Still warning"));
 }
 
 // SB-18

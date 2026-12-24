@@ -51,9 +51,9 @@ To make Telegram suggest them when you type `/`, send `/setcommands` to **@BotFa
 
 ```text
 status - See if all machines are fine
-alerts - List the active alarms
-nodes - List all machines and their state
-host - Readings of one machine, such as /host atlas
+alerts - List active alarms
+nodes - All machines and their state
+host - Readings of one machine
 ```
 
 - The commands work as soon as **Send alarms** is on. The list only adds the suggestions.

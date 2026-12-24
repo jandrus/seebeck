@@ -1,11 +1,16 @@
 use async_trait::async_trait;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use reqwest::Client;
+use seebeck_protocol::AlertSeverity;
 use std::time::Duration;
 
+use crate::fleet::anomaly;
 use crate::net::describe_error;
-use crate::notify::{Batch, SendError, dashboard_link, details, icon, times, title};
+use crate::notify::{Batch, SendError, alarm_icon, dashboard_link, local, span};
 use crate::storage::TelegramRuntimeConfig;
-use crate::storage::alerts::QueuedNotification;
+use crate::storage::alerts::{NotificationKind, QueuedNotification};
+use crate::wording::{alarm, duration, escape_html, severity_word};
 
 /// Telegram's limit for one message.
 pub const MAX_MESSAGE_LEN: usize = 4096;
@@ -223,36 +228,106 @@ impl Notifier for TelegramNotifier {
 
 /// Turns queued notifications into as few messages as Telegram's length limit allows.
 pub fn batches(queue: &[QueuedNotification], dashboard_url: &str) -> Vec<Batch<String>> {
-    if let [only] = queue {
-        return vec![Batch {
-            ids: vec![only.id],
-            message: format_card(only, dashboard_url),
-        }];
-    }
-    let footer = link(dashboard_url, None, "Open Seebeck");
-    let mut out: Vec<Batch<String>> = Vec::new();
+    let mut groups: Vec<Vec<&QueuedNotification>> = Vec::new();
     for n in queue {
-        let line = format_line(n);
-        match out.last_mut() {
-            Some(b) if message_len(&b.message) + message_len(&line) + 2 <= budget(&footer) => {
-                b.message.push_str("\n\n");
-                b.message.push_str(&line);
-                b.ids.push(n.id);
+        if let Some(group) = groups.last_mut() {
+            group.push(n);
+            if message_len(&message(group, dashboard_url)) <= MAX_MESSAGE_LEN {
+                continue;
             }
-            _ => out.push(Batch {
-                ids: vec![n.id],
-                message: line,
-            }),
+            group.pop();
         }
+        groups.push(vec![n]);
     }
-    for b in &mut out {
-        b.message.push_str(&footer);
-    }
-    out
+    let batches = groups.iter().map(|group| Batch {
+        ids: group.iter().map(|n| n.id).collect(),
+        message: message(group, dashboard_url),
+    });
+    batches.collect()
 }
 
-fn budget(footer: &str) -> usize {
-    MAX_MESSAGE_LEN - message_len(footer)
+fn message(group: &[&QueuedNotification], dashboard_url: &str) -> String {
+    let host = &group[0].event.host;
+    let host = group.iter().all(|n| n.event.host == *host).then_some(host);
+    let resolved = |n: &&QueuedNotification| n.kind == NotificationKind::Resolved;
+    // The heading says all that theirs would.
+    let short = group.len() > 1 && host.is_some() && group.iter().all(resolved);
+    let mut blocks: Vec<String> = group.iter().map(|n| block(n, short)).collect();
+    if group.len() > 1 {
+        blocks.insert(0, heading(group, host));
+    }
+    let label = host.map_or("Open Seebeck".into(), |h| format!("Open {h} in Seebeck"));
+    let foot = link(dashboard_url, host.map(String::as_str), &label);
+    let gap = if foot.is_empty() { "" } else { "\n" };
+    format!("{}{gap}{foot}", blocks.join("\n\n"))
+}
+
+/// How many alarms a message is about.
+fn heading(group: &[&QueuedNotification], host: Option<&String>) -> String {
+    let open = |n: &&&QueuedNotification| n.kind != NotificationKind::Resolved;
+    let active = group.iter().filter(open).count();
+    let over = group.len() - active;
+    let alarms = match active {
+        1 => "1 alarm".into(),
+        n => format!("{n} alarms"),
+    };
+    let text = match (active, over) {
+        (0, n) => format!("{n} alarms resolved"),
+        (_, 0) => alarms,
+        (_, n) => format!("{alarms}, {n} resolved"),
+    };
+    let worst = group.iter().filter(open).map(|n| n.event.severity).max();
+    let icon = match worst {
+        Some(AlertSeverity::Critical) => "🚨",
+        Some(AlertSeverity::Warning) => "⚠️",
+        None => "✅",
+    };
+    let on = host.map_or(String::new(), |h| format!(" · {}", escape_html(h)));
+    format!("{icon} <b>{text}{on}</b>")
+}
+
+fn block(n: &QueuedNotification, short: bool) -> String {
+    let a = &n.event;
+    let severity = severity_word(a.severity);
+    let state = match n.kind {
+        NotificationKind::Fired => severity.into(),
+        NotificationKind::Escalated => format!("Now {}", severity.to_lowercase()),
+        NotificationKind::Reminder => format!("Still {}", severity.to_lowercase()),
+        NotificationKind::Resolved => "Resolved".into(),
+    };
+    let over = n.kind == NotificationKind::Resolved;
+    let what = format!("{}\n{}", alarm(&anomaly(a), over).boxed(), time(n));
+    if short {
+        return what;
+    }
+    let icon = match over {
+        true => "✅",
+        false => alarm_icon(a.kind, a.severity),
+    };
+    format!("{icon} <b>{state} · {}</b>\n{what}", escape_html(&a.host))
+}
+
+fn time(n: &QueuedNotification) -> String {
+    let a = &n.event;
+    let start = local(a.started_at);
+    let lasted =
+        |end: Timestamp| duration(end.duration_since(a.started_at).as_secs().max(0) as u64);
+    match (n.kind, a.resolved_at) {
+        (NotificationKind::Resolved, Some(end)) => format!(
+            "Was {} · lasted {}\n{}",
+            severity_word(a.severity).to_lowercase(),
+            lasted(end),
+            span(a.started_at, end, TimeZone::system())
+        ),
+        _ if a.no_data => format!(
+            "Since {start}\nNo new readings since {}",
+            local(a.last_seen_at)
+        ),
+        (NotificationKind::Reminder, _) => {
+            format!("For {} · since {start}", lasted(a.last_seen_at))
+        }
+        _ => format!("Since {start}"),
+    }
 }
 
 /// Telegram counts UTF-16 units. Counting the markup as well only makes this stricter.
@@ -262,42 +337,8 @@ pub fn message_len(s: &str) -> usize {
 
 pub fn test_message(dashboard_url: &str) -> String {
     format!(
-        "<b>✅ Seebeck Test Notification</b>\nTelegram alerting is connected and ready.{}",
-        link(dashboard_url, None, "Open Seebeck Dashboard")
-    )
-}
-
-fn heading(n: &QueuedNotification) -> String {
-    format!("{} {}", icon(n), title(n))
-}
-
-fn format_card(n: &QueuedNotification, dashboard_url: &str) -> String {
-    let a = &n.event;
-    let device = a
-        .device
-        .as_deref()
-        .map(|d| format!(" · <code>{}</code>", escape_html(d)))
-        .unwrap_or_default();
-    format!(
-        "<b>{}</b>\nHost: <code>{}</code>{device}\n{}\n{}{}",
-        heading(n),
-        escape_html(&a.host),
-        escape_html(&details(n)),
-        times(n),
-        link(
-            dashboard_url,
-            Some(&a.host),
-            &format!("Open {} in Seebeck", a.host)
-        ),
-    )
-}
-
-fn format_line(n: &QueuedNotification) -> String {
-    format!(
-        "<b>{}</b>\n{}\n{}",
-        heading(n),
-        escape_html(&details(n)),
-        times(n)
+        "✅ <b>Test alert</b>\nTelegram alerts are working.{}",
+        link(dashboard_url, None, "Open Seebeck")
     )
 }
 
@@ -309,11 +350,4 @@ pub fn link(dashboard_url: &str, host: Option<&str>, label: &str) -> String {
             escape_html(label)
         )
     })
-}
-
-pub fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

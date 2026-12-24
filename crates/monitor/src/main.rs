@@ -20,6 +20,7 @@ mod serve;
 mod setup;
 mod storage;
 mod telegram;
+mod wording;
 
 use clap::Parser;
 use seebeck_protocol::CliEnvelope;

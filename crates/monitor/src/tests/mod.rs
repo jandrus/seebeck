@@ -13,6 +13,7 @@ mod interfaces;
 mod local;
 mod setup;
 mod storage;
+mod wording;
 
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};

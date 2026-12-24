@@ -153,9 +153,9 @@ Telegram can suggest these commands when you type `/`. When you create the bot, 
 
 ```text
 status - See if all machines are fine
-alerts - List the active alarms
-nodes - List all machines and their state
-host - Readings of one machine, such as /host atlas
+alerts - List active alarms
+nodes - All machines and their state
+host - Readings of one machine
 ```
 
 ### Set up Telegram and email

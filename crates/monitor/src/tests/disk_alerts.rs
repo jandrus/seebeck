@@ -559,7 +559,8 @@ async fn messages_say_how_much_is_left_even_with_a_very_long_path() {
     let message = "Disk /data on rig-01 has 41.2 GiB free of 930.5 GiB and is 95.6% full \
                    (threshold 94.6% full)";
     assert_eq!(b.firing()[0].message, message);
-    assert!(b.deliver().await[0].contains(message));
+    let sent = b.deliver().await.remove(0).replace('\u{a0}', " ");
+    assert!(sent.contains("41.2 GiB free of 930.5 GiB"), "{sent}");
     // From the alert to the history of its disk.
     let summary = b.core.fleet_summary(ReadScope::LOCAL).unwrap();
     assert_eq!(summary.anomalies[0].device_id.as_deref(), Some("fs-/data"));
@@ -575,7 +576,7 @@ async fn messages_say_how_much_is_left_even_with_a_very_long_path() {
     // Emails are a minute apart.
     b.run("rig-01", 60, with(vec![small, sized(930.5, 41.2)]))
         .await;
-    let sent = b.deliver().await.remove(0);
+    let sent = b.deliver().await.remove(0).replace('\u{a0}', " ");
     let mail = b.deliver_email().await.remove(0).body;
     for text in [&sent, &mail] {
         assert!(text.contains("10.2 MiB free of 512.0 MiB"), "{text}");
@@ -609,9 +610,9 @@ async fn disk_alerts_can_be_silenced_and_are_repeated() {
     b.run("rig-01", 200, full()).await;
     assert_eq!(b.deliver().await, Vec::<String>::new());
     b.run("rig-01", 200, full()).await;
-    assert!(b.deliver().await[0].contains("CRITICAL: disk space"));
+    assert!(b.deliver().await[0].contains("Critical · rig-01"));
     b.run("rig-01", 3610, full()).await;
-    assert!(b.deliver().await[0].contains("STILL CRITICAL: disk space"));
+    assert!(b.deliver().await[0].contains("Still critical · rig-01"));
 }
 
 #[tokio::test]
