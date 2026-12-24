@@ -15,13 +15,26 @@ export const COLORS = 8;
  * A colour slot for each visible series, or null for grey when there are too many.
  * Slots follow the position among `all` series, so a filter does not repaint the ones
  * that remain. Slots that nothing visible uses go to series without one.
+ *
+ * What is in `alerting` never stays grey. It takes the colour of the last series without
+ * an alert, so that all others keep theirs.
  */
-export function colorSlots(all: string[], visible: string[]): Map<string, number | null> {
+export function colorSlots(all: string[], visible: string[], alerting: string[] = []): Map<string, number | null> {
   const fixed = new Map(all.slice(0, COLORS).map((key, slot) => [key, slot]));
   const slots = new Map(visible.map((key) => [key, fixed.get(key) ?? null]));
   const used = new Set(slots.values());
   const free = [...Array(COLORS).keys()].filter((slot) => !used.has(slot));
   for (const [key, slot] of slots) if (slot === null) slots.set(key, free.shift() ?? null);
+  const calm = [...slots]
+    .filter(([key, slot]) => slot !== null && !alerting.includes(key))
+    .sort(([, a], [, b]) => a! - b!)
+    .map(([key]) => key);
+  for (const key of alerting) {
+    const last = slots.get(key) === null && calm.pop();
+    if (!last) continue;
+    slots.set(key, slots.get(last)!);
+    slots.set(last, null);
+  }
   return slots;
 }
 

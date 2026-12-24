@@ -22,7 +22,7 @@ use crate::wording::{NBSP, alarm, duration, escape_html, severity_word, text};
 /// Name and purpose of each command, as people enter them at @BotFather.
 pub const COMMANDS: [(&str, &str); 4] = [
     ("status", "See if all machines are fine"),
-    ("alerts", "List active alarms"),
+    ("alerts", "List active alerts"),
     ("nodes", "All machines and their state"),
     ("host", "Readings of one machine"),
 ];
@@ -313,11 +313,11 @@ fn alarm_count(s: &FleetSummary) -> String {
     let several = |n: usize| if n == 1 { "" } else { "s" };
     let (critical, warnings) = (of(AlertSeverity::Critical), of(AlertSeverity::Warning));
     let mut text = match (critical, warnings) {
-        (0, 0) => "No active alarms".into(),
-        (c, 0) => format!("{c} critical alarm{}", several(c)),
+        (0, 0) => "No active alerts".into(),
+        (c, 0) => format!("{c} critical alert{}", several(c)),
         (0, w) => format!("{w} warning{}", several(w)),
         (c, w) => format!(
-            "{} active alarms: {c} critical, {w} warning{}",
+            "{} active alerts: {c} critical, {w} warning{}",
             c + w,
             several(w)
         ),

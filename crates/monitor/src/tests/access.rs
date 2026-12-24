@@ -565,7 +565,7 @@ async fn the_page_has_a_logo_and_a_tab_icon() {
     let web = Web::new(&b);
     let page = web.get("/").await.text;
     assert!(page.contains(r#"<link rel="icon" type="image/svg+xml" href="/logo.svg""#));
-    assert!(page.contains(r#"<img class="logo-mark" src="/logo.svg""#));
+    assert!(page.contains(r#"<img src="/logo.svg""#));
     let logo = web.get("/logo.svg").await;
     assert_eq!(logo.headers[header::CONTENT_TYPE], "image/svg+xml");
     assert!(logo.text.starts_with("<svg "));

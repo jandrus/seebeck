@@ -281,14 +281,14 @@ fn several_alarms_begin_with_their_number() {
         (message.lines().next().unwrap().to_string(), last)
     };
     let (first, last) = head(&["a", "b", "c"], 0);
-    assert_eq!(first, "🚨 <b>3 alarms</b>");
+    assert_eq!(first, "🚨 <b>3 alerts</b>");
     assert_eq!(last, "<a href=\"http://10.0.1.5:8080/\">Open Seebeck</a>");
     assert_eq!(
         head(&["a", "b", "c"], 1).0,
-        "🚨 <b>2 alarms, 1 resolved</b>"
+        "🚨 <b>2 alerts, 1 resolved</b>"
     );
     let (first, last) = head(&["a", "a"], 2);
-    assert_eq!(first, "✅ <b>2 alarms resolved · a</b>");
+    assert_eq!(first, "✅ <b>2 alerts resolved · a</b>");
     assert!(last.contains("?host=a"), "{last}");
 }
 
@@ -308,7 +308,7 @@ async fn alarms_that_end_together_name_the_machine_once() {
     b.deliver().await;
     b.run("atlas", 180, |_| {}).await;
     let text = b.deliver().await.concat();
-    let start = "✅ <b>2 alarms resolved · atlas</b>\n\nCPU temperature was";
+    let start = "✅ <b>2 alerts resolved · atlas</b>\n\nCPU temperature was";
     assert!(text.starts_with(start), "{text}");
     assert_eq!(text.matches("atlas</b>").count(), 1, "{text}");
 }

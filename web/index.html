@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <title>Seebeck</title>
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
@@ -10,15 +10,17 @@
   <body>
     <div class="app-shell">
       <aside class="sidebar">
-        <img class="logo-mark" src="/logo.svg" width="32" height="32" alt="" />
-        <nav id="rail"></nav>
+        <a class="logo-mark" href="/" data-action="view" data-view="dashboard" aria-label="Seebeck dashboard"><img src="/logo.svg" width="32" height="32" alt="" /></a>
+        <nav id="rail" aria-label="Pages"></nav>
       </aside>
       <div class="main">
         <header class="topbar" id="topbar"></header>
         <div id="banner"></div>
         <main id="view"><div class="empty-state">Loading…</div></main>
+        <footer id="foot"></footer>
       </div>
     </div>
+    <div id="account" popover></div>
     <div id="toasts" role="status"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

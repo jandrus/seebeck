@@ -64,7 +64,7 @@ Both setup commands ask questions. With `--non-interactive` they ask nothing and
 ## First administrator, users and groups
 
 - **First administrator:** `sudo seebeck setup` asks for a name and a password. You can also run `sudo seebeck setup-code` and enter the code on the web page.
-- **More users:** an administrator adds them on the **Users** page. An `admin` may do everything. A `viewer` may look, and each further permission can be given separately: silences, alarms, Telegram and email, hosts, users.
+- **More users:** an administrator adds them on the **Users** page. An `admin` may do everything. A `viewer` may look, and each further permission can be given separately: muting alerts, alert limits, Telegram and email, hosts, users.
 - **Command line and MCP without sudo:** run `sudo usermod -aG seebeck $USER`, then sign out and in again. Members of the `seebeck` group can read the state of all machines, but change nothing.
 
 ## Security

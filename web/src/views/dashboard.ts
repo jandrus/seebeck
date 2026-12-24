@@ -32,8 +32,8 @@ const slots = [newSlot("chart0", "temperature"), newSlot("chart1", "gpu_use")];
 function filters(): Html {
   return html`<div class="vars-bar">
     <div class="vars-group-row">
-      ${periodChoice()}
       ${hostChoice()}
+      ${periodChoice()}
       <div class="var-chip">
         <label for="vendorSel">GPU vendor</label>
         <select id="vendorSel" data-key="vendor" data-change="vendor">
@@ -106,10 +106,10 @@ function kpis(): Html {
       disk
     )}
     ${card(
-      "Active alarms",
+      "Active alerts",
       alarmLevel[summary.fleet_status],
       html`${c.firing_alerts} <small>${alarmWord[summary.fleet_status]}</small>`,
-      alarmText.filter(Boolean).join(" · ") || "None silenced",
+      alarmText.filter(Boolean).join(" · ") || "None muted",
       "alerts"
     )}
   </section>`;
@@ -123,7 +123,7 @@ function hostTable(): Html {
       ? html`<button class="btn small" data-action="addHost">Add the first one</button>`
       : "Someone who may manage nodes can add them under Settings."}</div>`;
   }
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr><th>Host</th><th>Status</th><th>CPU</th><th>CPU temperature</th><th>CPU use</th><th>Memory</th><th>GPUs</th></tr></thead>
     <tbody>${hosts.map(hostRow)}</tbody>
   </table>`;
@@ -137,17 +137,17 @@ function hostRow(h: HostRollup): Html {
     [h.gpu_count - h.nvidia_gpu_count - h.amd_gpu_count, "other"],
   ].flatMap(([n, vendor]) => (n ? [`${n} ${vendor}`] : []));
   return html`<tr class="${h.status === "critical" || h.status === "offline" ? "row-crit" : ""} ${old && "old"} opens">
-    <td>${hostLink(h.host, "host")}
-      ${h.url && html`<span class="note">${h.url}</span>`}</td>
-    <td>${statusPill(h.status)}
+    <td class="lead">${hostLink(h.host, "host")}
+      ${h.url && html`<span class="note url">${h.url}</span>`}</td>
+    <td class="head">${statusPill(h.status)}
       ${h.sensor_error_count > 0 && html`<span class="pill warn">${count(h.sensor_error_count, "sensor error")}</span>`}
       ${readingAge(h)}
       ${old && h.status !== "disabled" && h.last_error && html`<div class="note wrap">${h.last_error}</div>`}</td>
-    <td>${h.cpu_vendor && html`<span class="vbadge ${h.cpu_vendor}">${h.cpu_vendor.toUpperCase()}</span>`}${h.cpu_model ?? "—"}</td>
-    <td>${temperature(h.cpu_temp_c, severity(h.host, "cpu_temp", h.cpu_temp_c))}</td>
-    <td>${gauge(h.cpu_pct, severity(h.host, "cpu_usage", h.cpu_pct), "cpu")}</td>
-    <td>${gauge(h.mem_pct, severity(h.host, "memory_usage", h.mem_pct), "ram", amount(h.mem_used_bytes, h.mem_total_bytes))}</td>
-    <td>${gpus.join(" + ") || html`<span class="note">none</span>`}</td>
+    <td class="no-phone">${h.cpu_vendor && html`<span class="vbadge ${h.cpu_vendor}">${h.cpu_vendor.toUpperCase()}</span>`}${h.cpu_model ?? "—"}</td>
+    <td data-label="CPU">${temperature(h.cpu_temp_c, severity(h.host, "cpu_temp", h.cpu_temp_c))}</td>
+    <td data-label="CPU use">${gauge(h.cpu_pct, severity(h.host, "cpu_usage", h.cpu_pct), "cpu")}</td>
+    <td data-label="Memory">${gauge(h.mem_pct, severity(h.host, "memory_usage", h.mem_pct), "ram", amount(h.mem_used_bytes, h.mem_total_bytes))}</td>
+    <td data-label="GPUs">${gpus.join(" + ") || html`<span class="note">none</span>`}</td>
   </tr>`;
 }
 
@@ -170,7 +170,7 @@ export const dashboard: View = {
     <div class="content">
       <div data-live="kpis"></div>
       <section class="panel">
-        <div class="panel-header"><h2 class="panel-title">Active alarms</h2>
+        <div class="panel-header"><h2 class="panel-title">Active alerts</h2>
           <button class="btn small" data-action="openAlerts">View all</button></div>
         <div data-live="alarms"></div>
       </section>

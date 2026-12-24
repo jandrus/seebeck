@@ -3,7 +3,13 @@ import { flag, html, type Html } from "./dom";
 import { periods } from "./series";
 import { state } from "./state";
 
-export const periodChoice = (): Html => html`<div class="var-chip">
+/** One click for each period, and a list where there is no room for them. */
+export const periodChoice = (): Html => html`<div class="periods" role="group" aria-label="Period">
+  ${periods(state.historyDays).map(
+    (w) => html`<button data-action="window" data-window="${w}" data-key="window-${w}" aria-pressed="${state.window === w ? "true" : "false"}">${w}</button>`
+  )}
+</div>
+<div class="var-chip period-list">
   <label for="windowSel">Period</label>
   <select id="windowSel" data-key="window" data-change="window">
     ${periods(state.historyDays).map((w) => html`<option value="${w}"${flag("selected", state.window === w)}>Last ${w}</option>`)}

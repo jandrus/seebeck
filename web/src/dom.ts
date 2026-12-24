@@ -72,6 +72,19 @@ export function toast(message: string, isError = false): void {
   setTimeout(() => el.remove(), isError ? 9000 : 4500);
 }
 
+/** Shows for a while what was done, with a button that takes it back. */
+export function undoable(message: string, undo: () => Promise<void>): void {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = html`<span>${message}</span><button class="btn small">Undo</button>`.text;
+  el.querySelector("button")!.addEventListener("click", () => {
+    el.remove();
+    undo().catch((e) => toast(errorText(e), true));
+  });
+  byId("toasts").append(el);
+  setTimeout(() => el.remove(), 12_000);
+}
+
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }

@@ -8,19 +8,21 @@ import {
   changedFields,
   editOverride,
   editPolicy,
+  GROUPS,
   LEVEL_RULES,
   OTHER_RULES,
   policyDifferences,
   readPolicy,
 } from "../policy";
 import type { AlarmPolicy, EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
+import { hostLink } from "../readings";
 import { can, state } from "../state";
 import type { View } from "../view";
 
 type SettingsTab = "alarms" | "telegram" | "email" | "nodes";
 
 const TABS: { id: SettingsTab; label: string; permission: Parameters<typeof can>[0] }[] = [
-  { id: "alarms", label: "Alarms", permission: "manage_alarms" },
+  { id: "alarms", label: "Alert limits", permission: "manage_alarms" },
   { id: "telegram", label: "Telegram", permission: "manage_telegram" },
   { id: "email", label: "Email", permission: "manage_telegram" },
   { id: "nodes", label: "Hosts", permission: "manage_nodes" },
@@ -51,10 +53,10 @@ function alarmsForm(): Html {
       <label for="f-${name}">${label}</label>
       <input type="number" id="f-${name}" name="${name}" value="${value}" step="${decimals ? "any" : "1"}" min="0" required />
     </div>`;
-  const toggle = (name: string, on: boolean) => html`
-    <label class="check-label ${changed.has(name) && "changed"}"><input type="checkbox" name="${name}"${flag("checked", on)} /> On</label>`;
+  const toggle = (name: string, title: string, on: boolean) => html`
+    <label class="check-label ${changed.has(name) && "changed"}"><input type="checkbox" name="${name}" aria-label="On: ${title}"${flag("checked", on)} /> On</label>`;
 
-  return html`<form class="form-section" data-form="alarms" data-unsaved="Alarm limits">
+  return html`<form class="form-section" data-form="alarms" data-unsaved="Alert limits">
     <div class="inline-row">
       <div class="field"><label for="alarmHost">Limits for</label>
         <select id="alarmHost" data-change="alarmHost">
@@ -68,33 +70,39 @@ function alarmsForm(): Html {
       }</p>
       ${override && html`<button type="button" class="btn" data-action="followFleet">Remove own limits</button>`}
     </div>
-    <div class="form-grid">
-      ${LEVEL_RULES.map(({ key, title, unit, note, fields = [] }) => {
-        const pair = policy[key];
-        return html`<div class="card-box">
-          <h4><span>${title}</span>${toggle(`${key}.enabled`, pair.enabled)}</h4>
-          <div class="inline-row">
-            ${input(`${key}.warn`, `Warning (${unit})`, pair.warn, true)}
-            ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
-            ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
-          </div>
-          ${note && html`<p class="panel-sub">${note}</p>`}
-          ${fields.length > 0 && html`<div class="inline-row">
-            ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
-          </div>`}
-        </div>`;
-      })}
-      ${OTHER_RULES.map(
-        ({ title, enabled, note, fields }) => html`<div class="card-box">
-          <h4><span>${title}</span>${enabled && toggle(enabled, policy[enabled])}</h4>
-          ${note && html`<p class="panel-sub">${note}</p>`}
-          <div class="inline-row">
-            ${fields.map(({ key, label, decimals }) => input(key, label, policy[key], !!decimals))}
-          </div>
-        </div>`
-      )}
+    ${(Object.keys(GROUPS) as (keyof typeof GROUPS)[]).map((group) => html`
+      <h3 class="part-title">${GROUPS[group]}</h3>
+      <div class="form-grid">
+        ${LEVEL_RULES.filter((r) => r.group === group).map(({ key, title, unit, note, fields = [] }) => {
+          const pair = policy[key];
+          return html`<div class="card-box rule">
+            <h4><span>${title}</span>${toggle(`${key}.enabled`, title, pair.enabled)}</h4>
+            <div class="inline-row">
+              ${input(`${key}.warn`, `Warning (${unit})`, pair.warn, true)}
+              ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
+              ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
+            </div>
+            ${note && html`<p class="panel-sub">${note}</p>`}
+            ${fields.length > 0 && html`<div class="inline-row">
+              ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
+            </div>`}
+          </div>`;
+        })}
+        ${OTHER_RULES.filter((r) => r.group === group).map(
+          ({ title, enabled, note, fields }) => html`<div class="card-box rule">
+            <h4><span>${title}</span>${enabled && toggle(enabled, title, policy[enabled])}</h4>
+            ${note && html`<p class="panel-sub">${note}</p>`}
+            ${fields.length > 0 && html`<div class="inline-row">
+              ${fields.map(({ key, label, decimals }) => input(key, label, policy[key], !!decimals))}
+            </div>`}
+          </div>`
+        )}
+      </div>`)}
+    <div class="save-bar">
+      <button class="btn primary" type="submit">${alarmHost === null ? "Save limits" : `Save limits for ${alarmHost}`}</button>
+      <button class="btn unsaved" type="reset">Discard</button>
+      <span class="unsaved c-amber">Unsaved changes</span>
     </div>
-    <div><button class="btn primary" type="submit">${alarmHost === null ? "Save limits" : `Save limits for ${alarmHost}`}</button></div>
   </form>`;
 }
 
@@ -104,7 +112,7 @@ async function saveAlarms(form: HTMLFormElement): Promise<void> {
   // what was edited here is applied to the limits as they are now.
   const edits = policyDifferences(shownPolicy, readPolicy(form));
   const { alarms: fleet, host_overrides } = await api.settings();
-  if (!fleet) throw new Error("You may no longer change alarms");
+  if (!fleet) throw new Error("You may no longer change the alert limits");
   if (alarmHost === null) {
     await api.saveAlarms(editPolicy(fleet, edits));
     toast("Limits saved");
@@ -120,6 +128,10 @@ async function saveAlarms(form: HTMLFormElement): Promise<void> {
   redrawView();
 }
 
+/** Telegram and email store one address together. */
+const ADDRESS_NOTE = html`<p class="panel-sub">Your phone must be able to open the address of this dashboard, so 127.0.0.1 does not work there.
+  Telegram and email use the same one.</p>`;
+
 // ---- Telegram ------------------------------------------------------------
 
 function telegramForm(): Html {
@@ -128,7 +140,7 @@ function telegramForm(): Html {
   return html`<form class="form-section" data-form="telegram" data-unsaved="Telegram settings">
     <div class="card-box">
       <h4><span>Telegram</span>
-        <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", t.enabled)} /> Send alarms</label></h4>
+        <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", t.enabled)} /> Send alerts</label></h4>
       <div class="form-grid">
         <div class="field"><label for="tgToken">Bot token from @BotFather</label>
           <input type="password" id="tgToken" name="token" autocomplete="off"
@@ -140,8 +152,9 @@ function telegramForm(): Html {
       </div>
       <p class="panel-sub">While this is on, the bot also answers <code>/status</code>, <code>/alerts</code>, <code>/nodes</code> and <code>/host</code>
         to everyone in this chat. They only read.</p>
+      ${ADDRESS_NOTE}
       <div class="inline-row">
-        <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", t.send_resolved)} /> Also send when an alarm ends</label>
+        <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", t.send_resolved)} /> Also send when an alert ends</label>
         ${t.token_configured && html`<label class="check-label"><input type="checkbox" name="clear" /> Remove the stored token</label>`}
       </div>
       <div class="inline-row">
@@ -179,7 +192,7 @@ function emailForm(): Html {
   return html`<form class="form-section" data-form="email" data-unsaved="Email settings">
     <div class="card-box">
       <h4><span>Email through your own mailbox</span>
-        <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", e.enabled)} /> Send alarms</label></h4>
+        <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", e.enabled)} /> Send alerts</label></h4>
       <div class="form-grid">
         <div class="field"><label for="emHost">Mail server (SMTP)</label>
           <input type="text" id="emHost" name="host" value="${e.host}" placeholder="smtp.gmail.com" /></div>
@@ -205,8 +218,9 @@ function emailForm(): Html {
       </div>
       <p class="panel-sub">Gmail and many others need an app password here instead of your normal one.
         Microsoft 365 is ending password sign-in, so it may refuse.</p>
+      ${ADDRESS_NOTE}
       <div class="inline-row">
-        <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", e.send_resolved)} /> Also send when an alarm ends</label>
+        <label class="check-label"><input type="checkbox" name="resolved"${flag("checked", e.send_resolved)} /> Also send when an alert ends</label>
         ${e.password_configured && html`<label class="check-label"><input type="checkbox" name="clear" /> Remove the stored password</label>`}
       </div>
       <div class="inline-row">
@@ -257,23 +271,24 @@ function nodeTable(): Html {
   if (!nodes) return html`<div class="empty-state">Sign in to see the hosts.</div>`;
   if (nodes.length === 0) return html`<div class="empty-state">No hosts yet.</div>`;
   const status = new Map(state.summary?.hosts.map((h) => [h.id, h.status]));
-  return html`<table>
-    <thead><tr><th>Name</th><th>Address</th><th>Status</th><th>Polled every</th><th>Tags</th><th></th></tr></thead>
+  const tags = nodes.some((n) => n.tags.length > 0);
+  return html`<table class="cards">
+    <thead><tr><th>Name</th><th>Address</th><th>Status</th><th>Polled every</th>${tags && html`<th>Tags</th>`}<th></th></tr></thead>
     <tbody>
       ${nodes.map((n) => {
         const now = status.get(n.id);
-        const button = (action: string, label: string, kind = "") =>
-          html`<button class="btn small ${kind}" data-action="${action}" data-id="${n.id}" data-key="${action}-${n.id}">${label}</button>`;
+        const button = (action: string, label: string, kind = "", title = label) =>
+          html`<button class="btn small ${kind}" data-action="${action}" data-id="${n.id}" data-key="${action}-${n.id}" title="${title}">${label}</button>`;
         return html`<tr>
-          <td><strong>${n.name}</strong></td>
-          <td><code>${n.url}</code></td>
-          <td>${now && statusPill(now)}</td>
-          <td>${n.poll_interval_sec ? `${n.poll_interval_sec} s` : "default"}</td>
-          <td>${n.tags.join(", ")}</td>
-          <td><div class="inline-row">
+          <td class="lead">${now ? hostLink(n.name, "node") : html`<strong>${n.name}</strong>`}</td>
+          <td class="full"><code>${n.url}</code></td>
+          <td class="head">${now && statusPill(now)}</td>
+          <td data-label="Polled every">${n.poll_interval_sec ? `${n.poll_interval_sec} s` : "default"}</td>
+          ${tags && html`<td data-label="Tags">${n.tags.join(", ") || "–"}</td>`}
+          <td class="full"><div class="inline-row">
             ${button("editNode", "Edit")}
             ${button("toggleNode", n.enabled ? "Disable" : "Enable")}
-            ${button("acceptHardware", "Accept hardware")}
+            ${button("acceptHardware", "Accept hardware", "", "No longer report hardware and disks that are missing now")}
             ${button("deleteNode", "Delete", "danger")}
           </div></td>
         </tr>`;
@@ -303,7 +318,7 @@ async function editNode(node: NodeConfigEntry): Promise<void> {
       <div class="field"><label for="eEvery">Poll every (seconds, empty for the default)</label>
         <input type="number" id="eEvery" name="every" min="1" value="${node.poll_interval_sec}" /></div>
       <div class="field"><label for="eTags">Tags, separated by commas</label><input type="text" id="eTags" name="tags" value="${node.tags.join(", ")}" /></div>
-      <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", node.enabled)} /> Poll this host and raise alarms</label>`,
+      <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", node.enabled)} /> Poll this host and raise alerts</label>`,
     onSubmit: async (form) => {
       await api.updateNode(node.id, {
         name: field(form, "name").trim(),
@@ -321,6 +336,9 @@ async function editNode(node: NodeConfigEntry): Promise<void> {
 // ---- View ----------------------------------------------------------------
 
 const allowedTabs = () => TABS.filter((t) => can(t.permission));
+
+/** Whether there is anything on this page for the account. */
+export const maySetUp = (): boolean => allowedTabs().length > 0;
 
 function currentTab(): SettingsTab | undefined {
   const allowed = allowedTabs();
@@ -408,7 +426,7 @@ export const settings: View = {
       const node = nodeOf(el);
       const ok = await confirmDialog(
         `Delete ${node.name}?`,
-        "Its history, alerts, silences and own limits are deleted too. To keep them, disable the host instead.",
+        "Its history, alerts, muting and own limits are deleted too. To keep them, disable the host instead.",
         "Delete"
       );
       if (!ok) return;

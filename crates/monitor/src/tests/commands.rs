@@ -66,7 +66,7 @@ async fn status_counts_the_machines_and_names_those_that_are_silent() {
     let text = b.ask("/status").await;
     assert!(text.contains("Critical"), "{text}");
     assert!(text.contains("2 of 3 machines online"), "{text}");
-    assert!(text.contains("1 critical alarm\n"), "{text}");
+    assert!(text.contains("1 critical alert\n"), "{text}");
     assert!(text.contains("Not answering: rig-03"), "{text}");
     assert!(text.contains("http://10.0.1.5:8080"), "{text}");
 }
@@ -105,7 +105,7 @@ async fn alerts_lists_the_worst_first_with_its_age() {
     }
     let text = b.ask("/alerts").await;
     assert!(
-        text.contains("2 active alarms: 1 critical, 1 warning"),
+        text.contains("2 active alerts: 1 critical, 1 warning"),
         "{text}"
     );
     let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
@@ -137,7 +137,7 @@ async fn no_alarm_is_not_good_news_while_a_machine_is_silent() {
     b.add("rig-02");
     let text = b.ask("/alerts").await;
     assert!(!text.contains("✅"), "{text}");
-    assert!(text.contains("No active alarms"), "{text}");
+    assert!(text.contains("No active alerts"), "{text}");
     assert!(text.contains("Not answering: rig-02"), "{text}");
 }
 

@@ -4,11 +4,15 @@ import { api, ApiError } from "./api";
 import { addressOf } from "./address";
 import { currentView, followAddress, keepFresh, openHost, redrawView, refresh, showView } from "./app";
 import { mayLeave, unsavedForm } from "./dialog";
-import { errorText, forget, toast } from "./dom";
+import { byId, errorText, forget, toast, undoable } from "./dom";
+import { isEdited } from "./forms";
 import { hurry } from "./history";
 import { openAddHost, probe } from "./hosts";
 import { state, type ViewId } from "./state";
 import type { Action } from "./view";
+
+/** The focus goes back to the button of the menu, and from there to a dialog and back. */
+const closeAccountMenu = (): void => byId("account").hidePopover();
 
 const actions: Record<string, Action> = {
   view: (el) => showView(el.dataset.view as ViewId),
@@ -16,24 +20,32 @@ const actions: Record<string, Action> = {
     if (await signIn()) await refresh();
   },
   signOut: async () => {
+    closeAccountMenu();
     if (!(await mayLeave())) return;
     await api.logout();
     // Nothing of this account may stay on the page.
     location.assign("/");
   },
-  changePassword,
+  changePassword: () => {
+    closeAccountMenu();
+    return changePassword();
+  },
   addHost: openAddHost,
   probe,
   host: (el) => openHost((el instanceof HTMLSelectElement ? el.value : el.dataset.host) || null),
   openAlerts: () => showView("alerts"),
   mute: async (el) => {
     const host = el.dataset.host!;
-    await api.createSilence({ host, reason: "Muted from the dashboard", duration_minutes: 60 });
-    toast(`${host} is muted for 1 hour`);
+    const { id } = await api.createSilence({ host, reason: "Muted from the dashboard", duration_minutes: 60 });
+    undoable(`All ${host} alerts are muted for 1 hour`, async () => {
+      await api.deleteSilence(id);
+      toast(`${host} is no longer muted`);
+      await refresh();
+    });
     await refresh();
   },
   window: (el) => {
-    state.window = (el as HTMLSelectElement).value;
+    state.window = el instanceof HTMLSelectElement ? el.value : el.dataset.window!;
     return refresh();
   },
   refresh: () => {
@@ -90,6 +102,11 @@ document.addEventListener("click", (event) => {
   window.open(link.href);
 });
 document.addEventListener("change", (e) => handle(e, "change"));
+/** Lets a form show whether something in it is not saved. */
+const showEdited = (form: HTMLFormElement | null) => form?.toggleAttribute("data-edited", isEdited(form));
+document.addEventListener("input", (e) => showEdited((e.target as HTMLInputElement).form));
+// The fields get their old values only after this event.
+document.addEventListener("reset", (e) => setTimeout(() => showEdited(e.target as HTMLFormElement)));
 document.addEventListener("submit", (event) => {
   const form = event.target as HTMLFormElement;
   const submit = currentView().forms?.[form.dataset.form ?? ""];

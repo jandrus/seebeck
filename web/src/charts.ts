@@ -5,6 +5,8 @@ export interface ChartData {
   /** Every series of this chart, before filters. Decides the colours. */
   allKeys: string[];
   series: Series[];
+  /** The series of devices that have an alert about it. They are never grey. */
+  alerting: string[];
   unit: string;
   /** How to write a value with its unit, if not as a whole number. */
   format?: (value: number) => string;
@@ -24,11 +26,18 @@ const TOOLTIP_ROWS = 10;
 /** How far a finger moves sideways before it reads values instead of scrolling the page. */
 const SWIPE = 10;
 
-const drawn = new WeakMap<HTMLElement, ChartData>();
+interface Drawn {
+  data: ChartData;
+  scale: ReturnType<typeof scales>;
+}
+
+const drawn = new WeakMap<HTMLElement, Drawn>();
+/** What somebody reads: the values in one chart, at a time that every chart marks. */
+let reading: { el: HTMLElement; at: number } | null = null;
 const resized = new ResizeObserver((entries) => {
   for (const { target } of entries) {
-    const data = drawn.get(target as HTMLElement);
-    if (data) draw(target as HTMLElement, data);
+    const chart = drawn.get(target as HTMLElement);
+    if (chart) draw(target as HTMLElement, chart.data);
   }
 });
 
@@ -64,7 +73,6 @@ export function drawChart(el: HTMLElement, data: ChartData): void {
     resized.observe(el);
     listen(el);
   }
-  drawn.set(el, data);
   draw(el, data);
 }
 
@@ -96,14 +104,17 @@ const AGAIN = "Choose Refresh to try again now.";
 
 function draw(el: HTMLElement, data: ChartData): void {
   // What somebody is reading stays marked when new readings arrive.
-  const { at } = el.dataset;
+  const before = reading;
+  const scale = scales(el, data);
+  drawn.set(el, { data, scale });
   const withData = data.series.filter((s) => s.points.length > 0);
   if (withData.length === 0) {
     show(el, html`<div class="empty-state">${data.failed > 0 ? `The history could not be loaded. ${AGAIN}` : "No readings in this period."}</div>`);
     return;
   }
-  const { width, right, bottom, ticks, start, x, y } = scales(el, data);
-  const slots = colorSlots(data.allKeys, withData.map((s) => s.key));
+  const { width, right, bottom, ticks, start, x, y } = scale;
+  const slots = slotsOf(data);
+  const alerting = (s: Series) => data.alerting.includes(s.key);
   const px = (n: number) => n.toFixed(1);
 
   const grid = ticks.map(
@@ -116,13 +127,18 @@ function draw(el: HTMLElement, data: ChartData): void {
     const anchor = i === 0 ? "start" : i === gaps ? "end" : "middle";
     return html`<text x="${px(x(at))}" y="${HEIGHT - 6}" text-anchor="${anchor}">${tick(at, data.windowSec)}</text>`;
   });
+  const byValue = [...data.limits].sort((a, b) => b.value - a.value);
+  const limits = byValue.map(
+    ({ value }) => html`<line class="limit" x1="${MARGIN.left}" x2="${right}" y1="${px(y(value))}" y2="${px(y(value))}"/>`
+  );
   // The higher limit is named above its line and the lower one below, so they never meet.
-  const limits = [...data.limits]
-    .sort((a, b) => b.value - a.value)
-    .map(({ label, value }, i) => html`<line class="limit" x1="${MARGIN.left}" x2="${right}" y1="${px(y(value))}" y2="${px(y(value))}"/>
-      <text class="limit-label" x="${MARGIN.left + 4}" y="${px(y(value) + (i === 0 ? -4 : 13))}">${label} ${value}${data.unit}</text>`);
-  // Grey lines go first, so the coloured ones are drawn over them.
-  const order = [...withData].sort((a, b) => Number(slots.get(b.key) === null) - Number(slots.get(a.key) === null));
+  const limitNames = byValue.map(
+    ({ label, value }, i) =>
+      html`<text class="limit-label" x="${MARGIN.left + 4}" y="${px(y(value) + (i === 0 ? -4 : 13))}">${label} ${value}${data.unit}</text>`
+  );
+  // Grey lines go first, so the coloured ones are drawn over them. What has an alert is on top.
+  const height = (s: Series) => (alerting(s) ? 2 : slots.get(s.key) === null ? 0 : 1);
+  const order = [...withData].sort((a, b) => height(a) - height(b));
   const lines = order.map((s) =>
     segments(s.points, s.bucketSec).map((part) => {
       const at = (p: { ts: string }, v: number) => `${px(x(Date.parse(p.ts)))},${px(y(v))}`;
@@ -148,7 +164,7 @@ function draw(el: HTMLElement, data: ChartData): void {
     el,
     html`<svg width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" tabindex="0" role="img"
         data-key="chart" aria-label="Line chart. Use the left and right arrow keys to read values.">
-        ${grid}${dates}${limits}${lines}
+        ${grid}${dates}${limits}${lines}${limitNames}
         <line class="crosshair" y1="${MARGIN.top}" y2="${bottom}" hidden/>
       </svg>
       <div class="tooltip" hidden></div>
@@ -160,7 +176,7 @@ function draw(el: HTMLElement, data: ChartData): void {
               const latest = s.points[s.points.length - 1];
               const highest = Math.max(...s.points.map((p) => p.max));
               return html`<tr>
-                <td><span class="line-key" style="background:${color(slots.get(s.key))}"></span>${s.label}</td>
+                <td><span class="line-key" style="background:${color(slots.get(s.key))}"></span>${alerting(s) && html`<span class="c-red" title="It has an active alert">▲</span> `}${s.label}</td>
                 <td>${text(latest.value)}</td>
                 <td>${text(highest)}</td>
               </tr>`;
@@ -171,8 +187,12 @@ function draw(el: HTMLElement, data: ChartData): void {
       ${rest > 0 && html`<p class="note">${rest} more in grey. Tap or point at the chart to read them.</p>`}
       ${data.failed > 0 && html`<p class="note" role="status">▲ ${data.failed < data.total ? `${data.failed} of ${data.total} lines` : "The history"} could not be updated. ${AGAIN}</p>`}`
   );
-  const svg = el.querySelector("svg");
-  if (at && svg) point(el, svg.getBoundingClientRect().left + x(Number(at)));
+  if (before?.el === el) pointAt(el, before.at);
+  else mark(el);
+}
+
+function slotsOf({ allKeys, series, alerting }: ChartData): ReturnType<typeof colorSlots> {
+  return colorSlots(allKeys, series.filter((s) => s.points.length > 0).map((s) => s.key), alerting);
 }
 
 function tick(ms: number, windowSec: number): string {
@@ -182,33 +202,53 @@ function tick(ms: number, windowSec: number): string {
     : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-/** Moves the crosshair to the reading time nearest to `clientX`, or hides it. */
+/** Shows the time that somebody reads in one of the charts. */
+function mark(el: HTMLElement): void {
+  const chart = drawn.get(el);
+  const line = el.querySelector<SVGLineElement>(".crosshair");
+  if (!chart || !line) return;
+  const { data, scale } = chart;
+  // Another chart may have been loaded a little earlier, so that it ends before this time.
+  const late = data.end.getTime() + data.windowSec * 25;
+  const inside = reading !== null && reading.at >= scale.start && reading.at <= late;
+  line.toggleAttribute("hidden", !inside);
+  if (!inside) return;
+  const x = Math.min(scale.right, scale.x(reading!.at)).toFixed(1);
+  line.setAttribute("x1", x);
+  line.setAttribute("x2", x);
+}
+
+function markAll(): void {
+  for (const el of document.querySelectorAll<HTMLElement>(".chart-wrap")) mark(el);
+}
+
+/** Reads the values nearest to `clientX`, or stops reading. */
 function point(el: HTMLElement, clientX: number | null): void {
-  const data = drawn.get(el);
+  const chart = drawn.get(el);
   const svg = el.querySelector("svg");
-  const crosshair = el.querySelector<SVGLineElement>(".crosshair");
-  const tooltip = el.querySelector<HTMLElement>(".tooltip");
-  if (!data || !svg || !crosshair || !tooltip) return;
-
-  const { x, right } = scales(el, data);
-  const times = data.series.flatMap((s) => s.points.map((p) => Date.parse(p.ts)));
+  if (!chart || !svg) return;
+  const { data, scale } = chart;
   const wanted = clientX === null ? null : clientX - svg.getBoundingClientRect().left;
-  const inside = wanted !== null && wanted >= MARGIN.left - 8 && wanted <= right + 8;
-  crosshair.toggleAttribute("hidden", !inside);
-  tooltip.hidden = !inside;
-  if (wanted === null || !inside) {
-    delete el.dataset.at;
-    return;
-  }
+  if (wanted === null || wanted < MARGIN.left - 8 || wanted > scale.right + 8) return pointAt(el, null);
+  const times = data.series.flatMap((s) => s.points.map((p) => Date.parse(p.ts)));
+  pointAt(el, times.reduce((a, b) => (Math.abs(scale.x(b) - wanted) < Math.abs(scale.x(a) - wanted) ? b : a)));
+}
 
-  const at = times.reduce((a, b) => (Math.abs(x(b) - wanted) < Math.abs(x(a) - wanted) ? b : a));
-  el.dataset.at = String(at);
-  crosshair.setAttribute("x1", x(at).toFixed(1));
-  crosshair.setAttribute("x2", x(at).toFixed(1));
+/** Shows the values of this chart at a time, and marks that time in all of them. */
+function pointAt(el: HTMLElement, at: number | null): void {
+  const chart = drawn.get(el);
+  const tooltip = el.querySelector<HTMLElement>(".tooltip");
+  if (at === null && reading?.el !== el) return;
+  const last = reading?.el;
+  reading = at === null ? null : { el, at };
+  if (last && last !== el) last.querySelector(".tooltip")?.toggleAttribute("hidden", true);
+  markAll();
+  if (tooltip) tooltip.hidden = at === null;
+  if (at === null || !chart || !tooltip) return;
 
-  const withData = data.series.filter((s) => s.points.length > 0);
-  const slots = colorSlots(data.allKeys, withData.map((s) => s.key));
-  const rows = withData
+  const { data, scale: { x } } = chart;
+  const slots = slotsOf(data);
+  const rows = data.series
     .flatMap((s) => {
       const p = s.points.find((p) => Math.abs(Date.parse(p.ts) - at) < s.bucketSec * 500);
       return p ? [{ s, p }] : [];
@@ -230,18 +270,17 @@ function point(el: HTMLElement, clientX: number | null): void {
 }
 
 function step(el: HTMLElement, event: KeyboardEvent): void {
-  if (event.key === "Escape") return point(el, null);
+  if (event.key === "Escape") return pointAt(el, null);
   const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-  const data = drawn.get(el);
-  const svg = el.querySelector("svg");
-  if (!direction || !data || !svg) return;
+  const data = drawn.get(el)?.data;
+  if (!direction || !data) return;
   event.preventDefault();
   const all = data.series.flatMap((s) => s.points.map((p) => Date.parse(p.ts)));
   const times = [...new Set(all)].sort((a, b) => a - b);
-  const current = times.indexOf(Number(el.dataset.at));
+  const current = reading?.el === el ? times.indexOf(reading.at) : -1;
   const next = current === -1 ? times.length - 1 : current + direction;
   const at = times[Math.min(times.length - 1, Math.max(0, next))];
-  if (at !== undefined) point(el, svg.getBoundingClientRect().left + scales(el, data).x(at));
+  if (at !== undefined) pointAt(el, at);
 }
 
 export function chartHolder(id: string): Html {

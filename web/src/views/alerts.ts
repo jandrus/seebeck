@@ -1,10 +1,10 @@
 import { api } from "../api";
 import { refresh } from "../app";
-import { field } from "../dialog";
+import { confirmDialog, field } from "../dialog";
 import { html, toast, type Html } from "../dom";
 import { count, dateTime, duration, KIND_LABELS, RESOLUTION_LABELS } from "../format";
 import type { AlertConditionKind, AlertEvent } from "../protocol.gen";
-import { hostLink, lasting, notKnown } from "../readings";
+import { hostLink, lasting, muteButton, notKnown } from "../readings";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -17,19 +17,20 @@ function severityPill(severity: AlertEvent["severity"]): Html {
 function firing(): Html {
   if (!state.summary) return notKnown();
   const alarms = state.summary.anomalies;
-  if (alarms.length === 0) return html`<div class="empty-state">No active alarms.</div>`;
-  return html`<table>
-    <thead><tr><th>Severity</th><th>Host</th><th>Condition</th><th>Message</th><th>Since</th></tr></thead>
+  if (alarms.length === 0) return html`<div class="empty-state">No active alerts.</div>`;
+  return html`<table class="cards">
+    <thead><tr><th>Severity</th><th>Host</th><th>Condition</th><th>Message</th><th>Since</th>${can("manage_silences") && html`<th></th>`}</tr></thead>
     <tbody>
       ${alarms.map(
-        (a) => html`<tr class="${a.silenced && "old"} opens">
-          <td>${severityPill(a.severity)}
-            ${a.silenced && html`<span class="pill muted">Silenced</span>`}
+        (a) => html`<tr class="${a.severity} ${a.silenced && "old"} opens">
+          <td class="head">${severityPill(a.severity)}
+            ${a.silenced && html`<span class="pill muted">Muted</span>`}
             ${a.no_data && html`<span class="pill muted">No current reading</span>`}</td>
-          <td>${hostLink(a.host, `firing-${a.kind}-${a.device_id ?? ""}`)}</td>
-          <td>${KIND_LABELS[a.kind]}</td>
-          <td class="wrap">${a.message}</td>
-          <td class="note">${dateTime(a.since)}<br>${lasting(a)}</td>
+          <td class="lead">${hostLink(a.host, `firing-${a.kind}-${a.device_id ?? ""}`)}</td>
+          <td class="next">${KIND_LABELS[a.kind]}</td>
+          <td class="wrap full">${a.message}</td>
+          <td class="note full">${dateTime(a.since)} <br class="no-phone">${lasting(a)}</td>
+          ${can("manage_silences") && html`<td class="full">${muteButton(a)}</td>`}
         </tr>`
       )}
     </tbody>
@@ -38,18 +39,18 @@ function firing(): Html {
 
 function silences(): Html {
   if (!state.summary) return notKnown();
-  if (state.silences.length === 0) return html`<div class="empty-state">No active silences.</div>`;
-  return html`<table>
+  if (state.silences.length === 0) return html`<div class="empty-state">Nothing is muted.</div>`;
+  return html`<table class="cards">
     <thead><tr><th>Host</th><th>Condition</th><th>Reason</th><th>Created by</th><th>Ends</th><th></th></tr></thead>
     <tbody>
       ${state.silences.map(
         (s) => html`<tr>
-          <td>${s.host ?? "All hosts"}</td>
-          <td>${s.kind ? KIND_LABELS[s.kind] : "Every condition"}</td>
-          <td class="wrap">${s.reason}</td>
-          <td>${s.created_by || "–"}</td>
-          <td>${dateTime(s.ends_at)}</td>
-          <td>${can("manage_silences") && html`<button class="btn small" data-action="endSilence" data-id="${s.id}" data-key="silence-${s.id}">End now</button>`}</td>
+          <td class="lead"><strong>${s.host ?? "All hosts"}</strong></td>
+          <td class="next">${s.kind ? KIND_LABELS[s.kind] : "Every condition"}</td>
+          <td class="wrap full">${s.reason}</td>
+          <td data-label="Created by">${s.created_by || "–"}</td>
+          <td data-label="Ends">${dateTime(s.ends_at)}</td>
+          <td class="full">${can("manage_silences") && html`<button class="btn small" data-action="endSilence" data-id="${s.id}" data-key="silence-${s.id}">End now</button>`}</td>
         </tr>`
       )}
     </tbody>
@@ -65,19 +66,19 @@ function history(): Html {
 export function pastAlerts(past: AlertEvent[]): Html {
   if (past.length === 0) return html`<div class="empty-state">No past alerts.</div>`;
   const everyHost = state.host === null;
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr><th>Severity</th>${everyHost && html`<th>Host</th>`}<th>Condition</th><th>Message</th><th>Started</th><th>Lasted</th><th>Ended because</th></tr></thead>
     <tbody>
       ${past.map((a) => {
         const lasted = a.resolved_at && (Date.parse(a.resolved_at) - Date.parse(a.started_at)) / 1000;
         return html`<tr class="${everyHost && "opens"}">
-          <td>${severityPill(a.severity)}</td>
-          ${everyHost && html`<td>${hostLink(a.host, `past-${a.id}`)}</td>`}
-          <td>${KIND_LABELS[a.kind]}</td>
-          <td class="wrap">${a.message}</td>
-          <td class="note">${dateTime(a.started_at)}</td>
-          <td class="note">${typeof lasted === "number" && duration(lasted)}</td>
-          <td class="note">${a.resolution && RESOLUTION_LABELS[a.resolution]}</td>
+          <td class="head">${severityPill(a.severity)}</td>
+          ${everyHost && html`<td class="lead">${hostLink(a.host, `past-${a.id}`)}</td>`}
+          <td class="${everyHost ? "next" : "lead"}">${KIND_LABELS[a.kind]}</td>
+          <td class="wrap full">${a.message}</td>
+          <td class="note" data-label="Started">${dateTime(a.started_at)}</td>
+          <td class="note" data-label="Lasted">${typeof lasted === "number" && duration(lasted)}</td>
+          <td class="note" data-label="Ended because">${a.resolution && RESOLUTION_LABELS[a.resolution]}</td>
         </tr>`;
       })}
     </tbody>
@@ -98,7 +99,7 @@ function silenceForm(): Html {
         <input id="silMinutes" name="minutes" type="number" value="60" min="1" max="43200" required /></div>
       <div class="field grow"><label for="silReason">Reason</label>
         <input id="silReason" name="reason" type="text" placeholder="Driver update" required /></div>
-      <button class="btn primary bottom" type="submit">Silence</button>
+      <button class="btn primary bottom" type="submit">Mute</button>
     </div>
   </form>`;
 }
@@ -108,12 +109,12 @@ export const alerts: View = {
   showsFleet: true,
   frame: () => html`<div class="content">
     <section class="panel">
-      <div class="panel-header"><h2 class="panel-title">Active alarms</h2></div>
+      <div class="panel-header"><h2 class="panel-title">Active alerts</h2></div>
       <div class="table-wrap" data-live="firing"></div>
     </section>
     <section class="panel">
-      <div class="panel-header"><h2 class="panel-title">Silences</h2>
-        <span class="panel-sub">Silenced alarms are recorded but not sent.</span></div>
+      <div class="panel-header"><h2 class="panel-title">Muted</h2>
+        <span class="panel-sub">Muted alerts are recorded but not sent.</span></div>
       ${can("manage_silences") && silenceForm()}
       <div class="table-wrap" data-live="silences"></div>
     </section>
@@ -129,13 +130,23 @@ export const alerts: View = {
   actions: {
     endSilence: async (el) => {
       await api.deleteSilence(Number(el.dataset.id));
-      toast("Silence ended");
+      toast("No longer muted");
       await refresh();
     },
   },
   forms: {
     silence: async (form) => {
       const minutes = Number(field(form, "minutes"));
+      const time = count(minutes, "minute");
+      const hosts = state.summary?.hosts.length ?? 0;
+      if (!field(form, "host") && !field(form, "kind")) {
+        const sure = await confirmDialog(
+          `Mute every alert of all ${count(hosts, "host")}?`,
+          `Nothing is sent for ${time}, not even when a host goes offline.`,
+          "Mute everything"
+        );
+        if (!sure) return;
+      }
       await api.createSilence({
         host: field(form, "host") || null,
         kind: (field(form, "kind") || null) as AlertConditionKind | null,
@@ -143,7 +154,7 @@ export const alerts: View = {
         duration_minutes: minutes,
       });
       form.reset();
-      toast(`Silenced for ${count(minutes, "minute")}`);
+      toast(`Muted for ${time}`);
       await refresh();
     },
   },

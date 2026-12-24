@@ -4,8 +4,18 @@ type Key<T> = { [K in keyof AlarmPolicy]: AlarmPolicy[K] extends T ? K : never }
 
 type Field = { key: Key<number>; label: string; decimals?: boolean };
 
+/** The parts of the settings page, in their order. */
+export const GROUPS = {
+  load: "Temperature and load",
+  disks: "Disks",
+  hosts: "Hosts and reminders",
+};
+
+type Group = keyof typeof GROUPS;
+
 /** Rules with a warning and a critical level. */
 export const LEVEL_RULES: {
+  group: Group;
   key: Key<ThresholdPair>;
   title: string;
   unit: string;
@@ -13,14 +23,15 @@ export const LEVEL_RULES: {
   /** Limits that belong to the rule besides its levels. */
   fields?: Field[];
 }[] = [
-  { key: "cpu_temp", title: "CPU temperature", unit: "°C" },
-  { key: "gpu_temp", title: "GPU temperature", unit: "°C" },
-  { key: "gpu_hotspot_temp", title: "AMD GPU hotspot", unit: "°C" },
-  { key: "cpu_usage_pct", title: "CPU use", unit: "%" },
-  { key: "memory_usage_pct", title: "Memory use", unit: "%" },
-  { key: "gpu_vram_pct", title: "GPU VRAM use", unit: "%" },
-  { key: "gpu_usage_high_pct", title: "GPU use high", unit: "%" },
+  { group: "load", key: "cpu_temp", title: "CPU temperature", unit: "°C" },
+  { group: "load", key: "gpu_temp", title: "GPU temperature", unit: "°C" },
+  { group: "load", key: "gpu_hotspot_temp", title: "AMD GPU hotspot", unit: "°C" },
+  { group: "load", key: "cpu_usage_pct", title: "CPU use", unit: "%" },
+  { group: "load", key: "memory_usage_pct", title: "Memory use", unit: "%" },
+  { group: "load", key: "gpu_vram_pct", title: "GPU VRAM use", unit: "%" },
+  { group: "load", key: "gpu_usage_high_pct", title: "GPU use high", unit: "%" },
   {
+    group: "disks",
     key: "disk_used_pct",
     title: "Disk space",
     unit: "%",
@@ -30,18 +41,20 @@ export const LEVEL_RULES: {
       { key: "disk_free_crit_gib", label: "Critical (GiB free)" },
     ],
   },
-  { key: "disk_inodes_pct", title: "Disk inodes", unit: "%", note: "Too many small files can fill a disk, too." },
-  { key: "nvme_temp", title: "NVMe temperature", unit: "°C" },
+  { group: "disks", key: "disk_inodes_pct", title: "Disk inodes", unit: "%", note: "Too many small files can fill a disk, too." },
+  { group: "disks", key: "nvme_temp", title: "NVMe temperature", unit: "°C" },
 ];
 
 /** Every other rule. */
 export const OTHER_RULES: {
+  group: Group;
   title: string;
   enabled?: Key<boolean>;
   note?: string;
   fields: Field[];
 }[] = [
   {
+    group: "hosts",
     title: "Host offline",
     enabled: "offline_enabled",
     fields: [
@@ -50,6 +63,7 @@ export const OTHER_RULES: {
     ],
   },
   {
+    group: "hosts",
     title: "Stale readings",
     enabled: "stale_telemetry_enabled",
     note: "The host answers, but its readings stopped changing or arrive slowly.",
@@ -59,23 +73,27 @@ export const OTHER_RULES: {
     ],
   },
   {
+    group: "hosts",
     title: "Sensor errors",
     enabled: "sensor_error_enabled",
     fields: [{ key: "sensor_error_for_sec", label: "For (s)" }],
   },
   {
+    group: "hosts",
     title: "Missing hardware",
     enabled: "hardware_drop_enabled",
     note: "A GPU, NVMe drive or CPU temperature sensor that was seen before is gone.",
     fields: [],
   },
   {
+    group: "disks",
     title: "Disk not mounted",
     enabled: "disk_not_mounted_enabled",
     note: "A local file system that was mounted before is gone. USB sticks do not count.",
     fields: [],
   },
   {
+    group: "load",
     title: "GPU unexpectedly idle",
     enabled: "gpu_usage_idle_enabled",
     fields: [
@@ -84,11 +102,13 @@ export const OTHER_RULES: {
     ],
   },
   {
+    group: "hosts",
     title: "Clock differs",
     enabled: "clock_skew_enabled",
     fields: [{ key: "clock_skew_max_sec", label: "By more than (s)" }],
   },
   {
+    group: "hosts",
     title: "Recovery margin and reminders",
     note: "An alert ends once the reading is this far below its limit.",
     fields: [

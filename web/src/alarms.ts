@@ -18,7 +18,7 @@ export function tallyText({ critical, warning, silenced }: Tally): string {
   return [
     critical > 0 && `${critical} critical`,
     warning > 0 && `${warning} ${warning === 1 ? "warning" : "warnings"}`,
-    silenced > 0 && `${silenced} silenced`,
+    silenced > 0 && `${silenced} muted`,
   ]
     .filter(Boolean)
     .join(" · ");

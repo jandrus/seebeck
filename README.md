@@ -24,14 +24,14 @@
     <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/phone.webp">
     <source media="(max-width: 640px)" srcset="docs/media/tour-phone.webp">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/tour-still.webp">
-    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alarm appears, and the alarm ends after the GPU has cooled down.">
+    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 73 to 89 °C. Its reading turns amber, then red, an alert appears, and the alert ends after the GPU has cooled down.">
   </picture>
 </a></p>
 
 <p align="center"><sub>
   A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (65 seconds, MP4).<br>
   In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
-  The alarm wait was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
+  The wait before an alert was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
 </sub></p>
 
 > [!IMPORTANT]
@@ -77,7 +77,7 @@ Choose a period from 15 minutes to 30 days, or one GPU vendor. Click a machine t
 
 <p align="center">
   <img src="docs/media/history.webp" width="500" alt="Chart of CPU and GPU temperatures over one hour, with the critical limits as dashed lines and the latest and highest value of each device below.">
-  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.9 °C, the fullest disk, at 96 %, and the active alarms are marked red.">
+  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.9 °C, the fullest disk, at 96 %, and the active alerts are marked red.">
 </p>
 
 ## How it works
@@ -120,7 +120,7 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 ## Alerts
 
 <p align="center">
-  <img src="docs/media/alarm.webp" width="403" alt="An active alarm: GPU 1 on atlas is at 90.0 °C, threshold 85.0 °C, level critical. A button mutes the machine for one hour.">
+  <img src="docs/media/alarm.webp" width="403" alt="An active alert: GPU 1 on atlas is at 90.0 °C, threshold 85.0 °C, level critical. A button mutes the machine for one hour.">
 </p>
 
 - **A short peak does not wake you.** A limit must be passed for a time that you choose before an alert is sent.
@@ -134,7 +134,7 @@ Useful limits are set from the start. You can change them for all machines or fo
 <p>
   <picture>
     <source media="(max-width: 640px)" srcset="docs/media/limits-phone.webp">
-    <img src="docs/media/limits.webp" width="100%" alt="Settings page with alarm limits, such as GPU temperature: warning at 80 °C, critical at 85 °C, for 120 seconds. Each limit can be switched off.">
+    <img src="docs/media/limits.webp" width="100%" alt="Settings page with alert limits, such as GPU temperature: warning at 80 °C, critical at 85 °C, for 120 seconds. Each limit can be switched off.">
   </picture>
 </p>
 
@@ -145,7 +145,7 @@ The Telegram bot that sends the alerts also answers questions. It answers only i
 | Command | Answer |
 |---|---|
 | `/status` | how many machines are online, and whether anything is wrong |
-| `/alerts` | the active alarms, and for how long |
+| `/alerts` | the active alerts, and for how long |
 | `/nodes` | all machines with their state and temperatures |
 | `/host atlas` | temperatures, use and disks of one machine |
 
@@ -153,7 +153,7 @@ Telegram can suggest these commands when you type `/`. When you create the bot, 
 
 ```text
 status - See if all machines are fine
-alerts - List active alarms
+alerts - List active alerts
 nodes - All machines and their state
 host - Readings of one machine
 ```
@@ -247,7 +247,7 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | Several machines together | Tested with simulated machines. Four real ones have just started |
 | ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
-| Telegram | Built in, no real message sent yet |
+| Telegram | **Tested** with a real bot: the test message arrives, and it answers commands. Alerts themselves were tested only with a stand-in for Telegram |
 | Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
 | Windows x86-64 | Planned after Linux is stable |
 
