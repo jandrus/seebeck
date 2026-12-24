@@ -267,14 +267,14 @@ fn heading(group: &[&QueuedNotification], host: Option<&String>) -> String {
     let open = |n: &&&QueuedNotification| n.kind != NotificationKind::Resolved;
     let active = group.iter().filter(open).count();
     let over = group.len() - active;
-    let alarms = match active {
-        1 => "1 alarm".into(),
-        n => format!("{n} alarms"),
+    let alerts = match active {
+        1 => "1 alert".into(),
+        n => format!("{n} alerts"),
     };
     let text = match (active, over) {
-        (0, n) => format!("{n} alarms resolved"),
-        (_, 0) => alarms,
-        (_, n) => format!("{alarms}, {n} resolved"),
+        (0, n) => format!("{n} alerts resolved"),
+        (_, 0) => alerts,
+        (_, n) => format!("{alerts}, {n} resolved"),
     };
     let worst = group.iter().filter(open).map(|n| n.event.severity).max();
     let icon = match worst {

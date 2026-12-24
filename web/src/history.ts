@@ -3,24 +3,24 @@ import { api } from "./api";
 import { drawChart, type ChartData } from "./charts";
 import { diskSources, fullness } from "./disks";
 import { byId } from "./dom";
-import type { FleetGpuEntry, HostDisks, HostRollup, ThresholdPair } from "./protocol.gen";
-import { policyOf, visibleDisks, visibleGpus, visibleHosts, type LevelKey } from "./readings";
+import type { AlertConditionKind, FleetGpuEntry, HostDisks, HostRollup, ThresholdPair } from "./protocol.gen";
+import { gpuName, policyOf, severity, visibleDisks, visibleGpus, visibleHosts, type LevelKey } from "./readings";
 import { retryAfter, since, windowSeconds, type Series } from "./series";
 import { state } from "./state";
 
-const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; limit?: LevelKey }> = {
-  cpu_temp_c: { short: "CPU", of: "host", limit: "cpu_temp" },
-  gpu_temp_c: { short: "GPU", of: "gpu", limit: "gpu_temp" },
-  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", limit: "gpu_hotspot_temp" },
-  cpu_pct: { short: "CPU", of: "host", limit: "cpu_usage_pct" },
-  mem_pct: { short: "RAM", of: "host", limit: "memory_usage_pct" },
-  gpu_util_pct: { short: "GPU", of: "gpu" },
-  gpu_vram_pct: { short: "VRAM", of: "gpu", limit: "gpu_vram_pct" },
-  gpu_power_watts: { short: "GPU", of: "gpu" },
+const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; alerts: AlertConditionKind[]; limit?: LevelKey }> = {
+  cpu_temp_c: { short: "CPU", of: "host", alerts: ["cpu_temp"], limit: "cpu_temp" },
+  gpu_temp_c: { short: "GPU", of: "gpu", alerts: ["gpu_temp"], limit: "gpu_temp" },
+  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", alerts: ["gpu_hotspot_temp"], limit: "gpu_hotspot_temp" },
+  cpu_pct: { short: "CPU", of: "host", alerts: ["cpu_usage"], limit: "cpu_usage_pct" },
+  mem_pct: { short: "RAM", of: "host", alerts: ["memory_usage"], limit: "memory_usage_pct" },
+  gpu_util_pct: { short: "GPU", of: "gpu", alerts: ["gpu_usage_high", "gpu_usage_idle"] },
+  gpu_vram_pct: { short: "VRAM", of: "gpu", alerts: ["gpu_vram_usage"], limit: "gpu_vram_pct" },
+  gpu_power_watts: { short: "GPU", of: "gpu", alerts: [] },
   // Without limits: when a disk counts as full depends on its size.
-  disk_used_pct: { short: "disk", of: "disk" },
-  disk_inodes_pct: { short: "inodes", of: "disk" },
-  nvme_temp_c: { short: "NVMe", of: "disk", limit: "nvme_temp" },
+  disk_used_pct: { short: "disk", of: "disk", alerts: ["disk_space"] },
+  disk_inodes_pct: { short: "inodes", of: "disk", alerts: ["disk_inodes"] },
+  nvme_temp_c: { short: "NVMe", of: "disk", alerts: ["nvme_temp"], limit: "nvme_temp" },
 };
 
 export const CHARTS: Record<
@@ -53,9 +53,10 @@ export interface Slot {
   /** How many times in a row something could not be loaded. */
   failures: number;
   data: ChartData | null;
+  sources: Source[];
 }
 
-export const newSlot = (id: string, chosen: string): Slot => ({ id, chosen, loaded: "", loadedAt: 0, failures: 0, data: null });
+export const newSlot = (id: string, chosen: string): Slot => ({ id, chosen, loaded: "", loadedAt: 0, failures: 0, data: null, sources: [] });
 
 let hurriedAt = 0;
 
@@ -65,7 +66,16 @@ export function hurry(): void {
 }
 
 export function drawSlots(slots: Slot[]): void {
-  for (const slot of slots) if (slot.data) drawChart(byId(slot.id), slot.data);
+  for (const { id, data, sources } of slots) {
+    // Alerts come and go more often than a chart is loaded.
+    if (data) drawChart(byId(id), { ...data, alerting: sources.filter(hasAlert).map((s) => s.key) });
+  }
+}
+
+/** Whether there is an alert about what this line shows. */
+function hasAlert({ host, metric, gpuName, disk }: Source): boolean {
+  const device = gpuName ?? (disk === undefined ? undefined : { id: disk });
+  return METRICS[metric].alerts.some((kind) => severity(host, kind, null, device) !== null);
 }
 
 interface Source {
@@ -74,6 +84,8 @@ interface Source {
   host: string;
   metric: string;
   gpu?: number;
+  /** As alerts name the GPU. */
+  gpuName?: string;
   /** Id of a file system or drive. */
   disk?: string;
 }
@@ -91,12 +103,13 @@ function sources(
       if (of === "host") return [{ key: `${host}/${metric}`, label: `${host} ${short}`, host, metric }];
       return gpus
         .filter((g) => g.host === host)
-        .map(({ index }) => ({
-          key: `${host}/${metric}/${index}`,
-          label: `${host} ${short} ${index}`,
+        .map((g) => ({
+          key: `${host}/${metric}/${g.index}`,
+          label: `${host} ${short} ${g.index}`,
           host,
           metric,
-          gpu: index,
+          gpu: g.index,
+          gpuName: gpuName(g),
         }));
     })
   );
@@ -157,6 +170,7 @@ export async function loadChart(slot: Slot): Promise<void> {
   slot.data = {
     allKeys: all.map((s) => s.key),
     series,
+    alerting: [],
     unit,
     range,
     format,
@@ -167,6 +181,7 @@ export async function loadChart(slot: Slot): Promise<void> {
     failed,
     total: wanted.length,
   };
+  slot.sources = wanted;
   slot.loaded = what;
   slot.loadedAt = Date.now();
   slot.failures = failed > 0 ? failures + 1 : 0;

@@ -120,6 +120,10 @@ export function card(
 }
 
 // ---- Tables --------------------------------------------------------------
+//
+// On a phone each row of a table with the class `cards` becomes a card. Its first line has
+// the cells `lead`, `next` and `head`, a cell `full` has a line for itself, and the others
+// follow with their `data-label`, because the head of the table is not shown there.
 
 /** The name of a host, which opens its page. `place` tells links in one table apart. */
 export function hostLink(host: string, place: string): Html {
@@ -132,13 +136,15 @@ const opens = () => state.host === null && "opens";
 /** The page of a host does not repeat its name in every row. */
 const hostHead = () => state.host === null && html`<th>Host</th>`;
 const hostCell = (host: string, status: HostStatus, place: string) =>
-  state.host === null && html`<td>${hostLink(host, place)} ${!isReporting(status) && statusPill(status)}</td>`;
+  state.host === null && html`<td class="lead">${hostLink(host, place)} ${!isReporting(status) && statusPill(status)}</td>`;
+/** The place of the second column, which is the first one on the page of a host. */
+const second = (place: "next" | "full") => (state.host === null ? place : "lead");
 
 export function gpuTable(): Html {
   if (!state.summary) return notKnown();
   const gpus = visibleGpus();
   if (gpus.length === 0) return html`<div class="empty-state">${state.host === null ? "No GPUs match the filters." : "No GPUs."}</div>`;
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr>${hostHead()}<th>GPU</th><th>Temperature (hotspot)</th><th>GPU use</th><th>VRAM</th><th>Power</th><th>Fan</th></tr></thead>
     <tbody>
       ${gpus.map((g) => {
@@ -148,14 +154,14 @@ export function gpuTable(): Html {
         const asleep = g.power_state === "suspended";
         return html`<tr class="${temp === "critical" && "row-crit"} ${!isReporting(g.host_status) && "old"} ${opens()}">
           ${hostCell(g.host, g.host_status, `gpu${g.index}`)}
-          <td><span class="vbadge ${g.vendor}">${g.vendor.toUpperCase()}</span>${g.index} · ${g.model}
+          <td class="${second("full")}"><span class="vbadge ${g.vendor}">${g.vendor.toUpperCase()}</span>${g.index} · ${g.model}
             ${asleep && html`<span class="pill muted">Asleep</span>`}</td>
-          <td>${temperature(g.temp_c, temp)}
-            ${g.hotspot_temp_c != null && html`<span class="${hotspot ? `pill ${PILL[hotspot]}` : "note"}">(${g.hotspot_temp_c.toFixed(0)} °C)</span>`}</td>
-          <td>${gauge(g.util_pct, at("gpu_usage_high") ?? at("gpu_usage_idle"), "cpu")}</td>
-          <td>${gauge(g.vram_pct, at("gpu_vram_usage", g.vram_pct), "vram", amount(g.vram_used_bytes, g.vram_total_bytes))}</td>
+          <td class="head">${temperature(g.temp_c, temp)}
+            ${g.hotspot_temp_c != null && html`<span class="${hotspot ? `pill ${PILL[hotspot]}` : "note"}">(<span class="only-phone">hotspot </span>${g.hotspot_temp_c.toFixed(0)} °C)</span>`}</td>
+          <td data-label="Use">${gauge(g.util_pct, at("gpu_usage_high") ?? at("gpu_usage_idle"), "cpu")}</td>
+          <td data-label="VRAM">${gauge(g.vram_pct, at("gpu_vram_usage", g.vram_pct), "vram", amount(g.vram_used_bytes, g.vram_total_bytes))}</td>
           <td>${g.power_watts != null ? `${g.power_watts.toFixed(0)} W` : "—"}</td>
-          <td>${g.fan_pct != null ? `${g.fan_pct.toFixed(0)}%` : html`<span class="note">—</span>`}</td>
+          <td data-label="Fan">${g.fan_pct != null ? `${g.fan_pct.toFixed(0)}%` : html`<span class="note">—</span>`}</td>
         </tr>`;
       })}
     </tbody>
@@ -180,7 +186,7 @@ export function diskTable(): Html {
   const alerts = state.summary.anomalies;
   const rows = visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f })));
   if (rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr>${hostHead()}<th>Disk</th><th>Used</th><th>Free</th><th>Inodes</th><th>Type</th></tr></thead>
     <tbody>
       ${rows.map(({ d, f }) => {
@@ -188,15 +194,15 @@ export function diskTable(): Html {
         const inodes = diskAlert(alerts, d.host, "disk_inodes", f.id);
         return html`<tr class="${space === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, f.id)}
-          <td class="path" title="${f.path}">${shortened(f.path)}</td>
-          <td>${gauge(f.used_pct, space, "disk")}</td>
-          <td>${f.free_bytes != null && f.total_bytes != null
+          <td class="path ${second("next")}" title="${f.path}">${shortened(f.path)}</td>
+          <td class="head">${gauge(f.used_pct, space, "disk")}</td>
+          <td data-label="Free">${f.free_bytes != null && f.total_bytes != null
             ? html`${size(f.free_bytes)} <span class="note">of ${size(f.total_bytes)}</span>`
             : "—"}</td>
-          <td>${f.inodes_used_pct == null
+          <td data-label="Inodes">${f.inodes_used_pct == null
             ? html`<span class="note">—</span>`
             : html`<span class="pill ${inodes ? PILL[inodes] : "plain"}">${inodes && "▲ "}${f.inodes_used_pct.toFixed(0)}%</span>`}</td>
-          <td>${f.fs_type}
+          <td data-label="Type">${f.fs_type}
             ${f.read_only && html`<span class="pill muted">Read-only</span>`}
             ${f.removable && html`<span class="pill muted">Removable</span>`}</td>
         </tr>`;
@@ -209,17 +215,17 @@ export function driveTable(): Html {
   if (!state.summary) return notKnown();
   const rows = visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n })));
   if (rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr>${hostHead()}<th>Drive</th><th>Temperature</th><th>Critical for the drive</th><th>Model</th></tr></thead>
     <tbody>
       ${rows.map(({ d, n }) => {
         const level = severity(d.host, "nvme_temp", n.temp_c, n);
         return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, n.id)}
-          <td>${n.name}</td>
-          <td>${temperature(n.temp_c, level)}</td>
-          <td>${n.crit_c != null ? `${n.crit_c.toFixed(0)} °C` : html`<span class="note">not stated</span>`}</td>
-          <td>${n.model}</td>
+          <td class="${second("next")}">${n.name}</td>
+          <td class="head">${temperature(n.temp_c, level)}</td>
+          <td data-label="Critical for the drive">${n.crit_c != null ? `${n.crit_c.toFixed(0)} °C` : html`<span class="note">not stated</span>`}</td>
+          <td class="full">${n.model}</td>
         </tr>`;
       })}
     </tbody>
@@ -233,6 +239,10 @@ export function lasting({ since }: AnomalyItem): Html {
   return html`<span class="note" title="Since ${dateTime(since)}">for ${duration(sec)}</span>`;
 }
 
+export const muteButton = (a: AnomalyItem): Html | false =>
+  can("manage_silences") && !a.silenced && html`<button class="btn small" data-action="mute" data-host="${a.host}"
+    data-key="mute-${a.host}-${a.kind}-${a.device_id ?? ""}" title="Nothing about ${a.host} is sent for one hour. Its alerts still appear here.">Mute all ${a.host} alerts for 1 h</button>`;
+
 /** The active alarms, or the first few of them. */
 export function alarmList(longest = Infinity): Html {
   const summary = state.summary;
@@ -240,10 +250,10 @@ export function alarmList(longest = Infinity): Html {
   const alarms = summary.anomalies.filter((a) => state.host === null || a.host === state.host);
   if (alarms.length === 0) {
     const quiet = {
-      healthy: "No active alarms.",
+      healthy: "No active alerts.",
       unknown: "There are no current readings to judge.",
-      degraded: "No alarms, but the monitor has a problem.",
-      critical: "No active alarms.",
+      degraded: "No alerts, but the monitor has a problem.",
+      critical: "No active alerts.",
     };
     return html`<div class="empty-state">${quiet[summary.fleet_status]}</div>`;
   }
@@ -253,10 +263,10 @@ export function alarmList(longest = Infinity): Html {
         <div class="alert-head">
           <strong>${state.host === null && html`${hostLink(a.host, `alarm-${a.kind}-${a.device_id ?? ""}`)} · `}${KIND_LABELS[a.kind]}</strong>
           ${lasting(a)}
-          <span class="pill ${a.silenced ? "muted" : PILL[a.severity]}">${a.silenced ? "Silenced" : a.severity === "critical" ? "Critical" : "Warning"}</span>
+          <span class="pill ${a.silenced ? "muted" : PILL[a.severity]}">${a.silenced ? "Muted" : a.severity === "critical" ? "Critical" : "Warning"}</span>
         </div>
         <div class="note wrap">${a.message}${a.no_data && " (no current reading)"}</div>
-        ${can("manage_silences") && !a.silenced && html`<button class="btn small" data-action="mute" data-host="${a.host}" data-key="mute-${a.host}-${a.kind}-${a.device_id ?? ""}">Mute host for 1 h</button>`}
+        ${muteButton(a)}
       </div>`
     )}
     ${alarms.length > longest && html`<button class="btn small" data-action="openAlerts" data-key="more">${alarms.length - longest} more</button>`}

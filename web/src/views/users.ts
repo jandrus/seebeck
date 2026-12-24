@@ -8,14 +8,16 @@ import type { View } from "../view";
 
 const PERMISSIONS: [keyof UserPermissions, string][] = [
   ["view_dashboard", "View"],
-  ["manage_silences", "Silences"],
-  ["manage_alarms", "Alarms"],
+  ["manage_silences", "Mute alerts"],
+  ["manage_alarms", "Alert limits"],
   ["manage_telegram", "Telegram, email"],
   ["manage_nodes", "Hosts"],
   ["manage_users", "Users"],
 ];
 
 export const MIN_PASSWORD = 8;
+
+export const ROLES: Record<UserRole, string> = { admin: "Admin", viewer: "Viewer" };
 
 let permissionChanges: Promise<unknown> = Promise.resolve();
 
@@ -31,31 +33,36 @@ function access(): Html {
   return html`<label class="check-label">
     <input type="checkbox" data-change="anonymous" data-key="anonymous"${flag("checked", state.settings.access?.allow_anonymous_view ?? false)} />
     Anyone on the network may view the dashboard without signing in
-  </label>`;
+  </label>
+  <p class="panel-sub">Visitors see readings, charts and alerts, but no addresses of hosts, limits or settings.</p>`;
 }
 
 function users(): Html {
   const me = state.auth?.user;
   if (!state.users) return html`<div class="empty-state">Loading…</div>`;
-  return html`<table>
+  const admins = state.users.filter((u) => u.role === "admin").length;
+  return html`<table class="cards">
     <thead><tr><th>User</th><th>Role</th>${PERMISSIONS.map(([, label]) => html`<th>${label}</th>`)}<th></th></tr></thead>
     <tbody>
       ${state.users.map((u) => {
         const allowed = mayManage(u);
         const isAdmin = u.role === "admin";
+        // The monitor refuses to be left without one.
+        const last = isAdmin && admins === 1;
+        const why = last && html` title="There must be at least one admin"`;
         const roles: UserRole[] = me?.role === "admin" || isAdmin ? ["viewer", "admin"] : ["viewer"];
         return html`<tr>
-          <td><strong>${u.username}</strong> ${u.id === me?.id && html`<span class="note">(you)</span>`}</td>
-          <td><select class="ctrl" aria-label="Role of ${u.username}" data-change="role" data-id="${u.id}" data-key="role-${u.id}"${flag("disabled", !allowed)}>
-            ${roles.map((r) => html`<option value="${r}"${flag("selected", u.role === r)}>${r}</option>`)}
+          <td class="lead"><strong>${u.username}</strong> ${u.id === me?.id && html`<span class="note">(you)</span>`}</td>
+          <td class="head"><select class="ctrl" aria-label="Role of ${u.username}" data-change="role" data-id="${u.id}" data-key="role-${u.id}"${why}${flag("disabled", !allowed || last)}>
+            ${roles.map((r) => html`<option value="${r}"${flag("selected", u.role === r)}>${ROLES[r]}</option>`)}
           </select></td>
           ${PERMISSIONS.map(
-            ([p, label]) => html`<td><input type="checkbox" aria-label="${label} for ${u.username}" data-change="permission"
-              data-id="${u.id}" data-permission="${p}" data-key="${p}-${u.id}"${flag("checked", isAdmin || u.permissions[p])}${flag("disabled", isAdmin || !allowed || !can(p))} /></td>`
+            ([p, label]) => html`<td><label class="check-label"><input type="checkbox" aria-label="${label} for ${u.username}" data-change="permission"
+              data-id="${u.id}" data-permission="${p}" data-key="${p}-${u.id}"${flag("checked", isAdmin || u.permissions[p])}${flag("disabled", isAdmin || !allowed || !can(p))} /><span class="only-phone">${label}</span></label></td>`
           )}
-          <td><div class="inline-row">
+          <td class="full"><div class="inline-row">
             <button class="btn small" data-action="resetPassword" data-id="${u.id}" data-key="reset-${u.id}"${flag("disabled", !allowed)}>Reset password</button>
-            <button class="btn small danger" data-action="deleteUser" data-id="${u.id}" data-key="delete-${u.id}"${flag("disabled", !allowed)}>Delete</button>
+            <button class="btn small danger" data-action="deleteUser" data-id="${u.id}" data-key="delete-${u.id}"${why}${flag("disabled", !allowed || last)}>Delete</button>
           </div></td>
         </tr>`;
       })}

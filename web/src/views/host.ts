@@ -128,7 +128,7 @@ function cards(): Html {
       disk ? fullness(disk.disk.used_pct!) : "—",
       disk ? `${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : none
     )}
-    ${card("Active alarms", worst, String(counts.critical + counts.warning), tallyText(counts) || "None silenced")}
+    ${card("Active alerts", worst, String(counts.critical + counts.warning), tallyText(counts) || "None muted")}
   </section>`;
 }
 
@@ -160,11 +160,11 @@ function sensors(): Html {
   const old = !isReporting(rollup()?.status ?? "pending");
   if (list.length === 0) return html`<div class="empty-state">No other temperature sensors.</div>`;
   const degrees = (v?: number | null) => (v == null ? html`<span class="note">—</span>` : `${v.toFixed(1)} °C`);
-  return html`<table>
+  return html`<table class="cards">
     <thead><tr><th>Sensor</th><th>Temperature</th><th>Highest allowed</th></tr></thead>
     <tbody>${list.map(
-      (s) => html`<tr class="${old && "old"}"><td>${s.chip} <span class="note">${s.label}</span></td>
-        <td>${degrees(s.temp_c)}</td><td>${degrees(s.crit_c ?? s.high_c)}</td></tr>`
+      (s) => html`<tr class="${old && "old"}"><td class="lead">${s.chip} <span class="note">${s.label}</span></td>
+        <td class="head">${degrees(s.temp_c)}</td><td data-label="Highest allowed">${degrees(s.crit_c ?? s.high_c)}</td></tr>`
     )}</tbody>
   </table>`;
 }
@@ -207,7 +207,7 @@ export const hostPage: View = {
     return html`<div data-live="filters"></div>
       <div class="content">
         <div data-live="cards"></div>
-        <div class="chart-grid">${panel("Active alarms", "alarms")}${panel("This machine", "about")}</div>
+        <div class="chart-grid">${panel("Active alerts", "alarms")}${panel("This machine", "about")}</div>
         <h2 class="part-title">Processor and memory</h2>
         <div class="chart-grid" data-live="processorCharts"></div>
         <h2 class="part-title">GPUs</h2>

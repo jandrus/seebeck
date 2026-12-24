@@ -11,8 +11,8 @@ import { agents } from "./views/agents";
 import { alerts } from "./views/alerts";
 import { dashboard } from "./views/dashboard";
 import { hostPage } from "./views/host";
-import { settings } from "./views/settings";
-import { usersView } from "./views/users";
+import { maySetUp, settings } from "./views/settings";
+import { ROLES, usersView } from "./views/users";
 
 export const VIEWS: Record<ViewId, View> = { dashboard, host: hostPage, alerts, settings, users: usersView, agents };
 
@@ -77,7 +77,7 @@ export function redrawView(): void {
 
 /** The part of the page that somebody is probably reading. */
 function partInView(): Element | undefined {
-  const parts = [...byId("view").querySelectorAll("[data-live]")].map((el) => ({ el, top: el.getBoundingClientRect().top }));
+  const parts = [...byId("view").querySelectorAll(".content [data-live]")].map((el) => ({ el, top: el.getBoundingClientRect().top }));
   const begins = parts.find(({ top }) => top >= 0 && top < innerHeight);
   return (begins ?? parts.filter(({ top }) => top < 0).at(-1))?.el;
 }
@@ -99,6 +99,8 @@ function drawParts(): void {
   show(byId("rail"), rail());
   show(byId("topbar"), topbar());
   show(byId("banner"), banner());
+  show(byId("account"), accountMenu());
+  show(byId("foot"), sourceLink("Source code of Seebeck"));
   const view = currentView();
   for (const el of byId("view").querySelectorAll<HTMLElement>("[data-live]")) {
     const part = view.live?.[el.dataset.live!];
@@ -110,31 +112,47 @@ function drawParts(): void {
 /** The page of a host has no button here. It belongs to the dashboard. */
 const ICONS: Record<Exclude<ViewId, "host">, [label: string, icon: Html]> = {
   dashboard: ["Dashboard", html`<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>`],
-  alerts: ["Alerts and silences", html`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`],
+  alerts: ["Alerts", html`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`],
   settings: ["Settings", html`<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="7" cy="18" r="2.2"/>`],
   users: ["Users", html`<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`],
-  agents: ["Scripts and agents", html`<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>`],
+  agents: ["Agents", html`<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>`],
 };
 
 function rail(): Html {
   const firing = state.summary?.counts.firing_alerts ?? 0;
-  const views = (Object.keys(ICONS) as (keyof typeof ICONS)[]).filter((v) => v !== "users" || can("manage_users"));
+  const views = (Object.keys(ICONS) as (keyof typeof ICONS)[]).filter(
+    (v) => (v !== "users" || can("manage_users")) && (v !== "settings" || maySetUp())
+  );
   return html`${views.map((id) => {
     const [label, icon] = ICONS[id];
     const current = state.view === id || (state.view === "host" && id === "dashboard");
     return html`<button class="rail-btn ${current && "active"}" data-action="view" data-view="${id}" data-key="view-${id}"
-      title="${label}" aria-label="${label}" aria-current="${state.view === id ? "page" : "false"}">
+      aria-current="${state.view === id ? "page" : "false"}">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${icon}</svg>
+      <span>${label}</span>
       ${id === "alerts" && firing > 0 && html`<span class="rail-badge">${firing}</span>`}
     </button>`;
   })}
-  <a class="source-link" href="${SOURCE_URL}" target="_blank" rel="noopener" data-key="source" title="Source code of Seebeck">Source</a>`;
+  ${sourceLink("Source")}`;
+}
+
+const sourceLink = (text: string): Html =>
+  html`<a class="source-link" href="${SOURCE_URL}" target="_blank" rel="noopener" data-key="source" title="Source code of Seebeck">${text}</a>`;
+
+function accountMenu(): Html {
+  const user = state.auth?.user;
+  if (!user) return html``;
+  return html`<p class="note">Signed in as <strong>${user.username}</strong> (${ROLES[user.role]})</p>
+    <button class="btn" data-action="changePassword">Change password</button>
+    <button class="btn" data-action="signOut">Sign out</button>`;
 }
 
 function topbar(): Html {
   const user = state.auth?.user;
-  return html`<div class="breadcrumbs"><strong>Seebeck</strong><span>/</span>
-    ${state.host !== null && html`<a class="link" href="/" data-action="view" data-view="dashboard" data-key="up">Dashboard</a><span>/</span>`}<h1>${currentView().title}</h1></div>
+  return html`<div class="breadcrumbs">
+    <a class="logo-small" href="/" data-action="view" data-view="dashboard" data-key="home" aria-label="Seebeck dashboard"><img src="/logo.svg" width="26" height="26" alt="" /></a>
+    <span class="way"><strong>Seebeck</strong><span>/</span>
+    ${state.host !== null && html`<a class="link" href="/" data-action="view" data-view="dashboard" data-key="up">Dashboard</a><span>/</span>`}</span><h1>${currentView().title}</h1></div>
     <div class="topbar-right">
       <select class="ctrl" aria-label="Refresh" data-change="refreshEvery" data-key="refreshEvery">
         ${[5, 10, 30, 0].map((sec) => html`<option value="${sec}"${flag("selected", state.refreshSec === sec)}>${sec ? `↻ ${sec} s` : "Paused"}</option>`)}
@@ -142,9 +160,9 @@ function topbar(): Html {
       <button class="btn" data-action="refresh" data-key="refresh">Refresh</button>
       ${
         user
-          ? html`<span class="tag-pill">${user.username} (${user.role})</span>
-              <button class="btn" data-action="changePassword" data-key="password">Change password</button>
-              <button class="btn" data-action="signOut" data-key="signout">Sign out</button>`
+          ? html`<button class="btn account-btn" popovertarget="account" data-key="account" title="Your account">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span>${user.username}</span> ▾</button>`
           : state.auth?.has_users && html`<button class="btn primary" data-action="signIn" data-key="signin">Sign in</button>`
       }
     </div>`;

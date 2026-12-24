@@ -14,7 +14,7 @@ seebeck host rig-01 --json
 seebeck history rig-01 --metric gpu_temp_c --gpu 0 --window 1h --json
 seebeck history rig-01 --metric disk_used_pct --disk /data --window 7d --json
 seebeck disks --json       # local file systems and NVMe drives
-seebeck check              # exit code 0 healthy, 10 degraded, 11 critical, 1 unknown
+seebeck check              # exit code 0 healthy, 10 warning, 11 critical, 1 unknown
 seebeck schema             # JSON Schema of every answer
 seebeck skill install      # adds an agent skill to ~/.agents/skills</div></div>
       <div class="card-box"><h4>MCP server</h4>

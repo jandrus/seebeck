@@ -34,7 +34,7 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
     if interactive {
         println!("=== Seebeck Central Monitor Setup ===");
         println!(
-            "(You can also edit nodes, alarm thresholds, Telegram, email, and users anytime in the Web UI.)\n"
+            "(You can also edit nodes, alert limits, Telegram, email, and users anytime in the Web UI.)\n"
         );
     }
 

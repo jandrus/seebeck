@@ -10,6 +10,7 @@ import {
   changedFields,
   editOverride,
   editPolicy,
+  GROUPS,
   LEVEL_RULES,
   OTHER_RULES,
   policyDifferences,
@@ -45,6 +46,22 @@ test("filters do not change the colour of what remains", () => {
   assert.deepEqual([some.get("k"), some.get("l")], [0, 1]);
   // A host without readings leaves its colour to others.
   assert.equal(colorSlots(all, all.slice(1)).get("i"), 0);
+});
+
+test("what has an alert never hides among the grey lines", () => {
+  const all = [..."abcdefghijkl"];
+  const slots = colorSlots(all, all, ["k"]);
+  // It takes the colour of the last one without an alert. All others keep theirs.
+  assert.equal(slots.get("k"), 7);
+  assert.equal(slots.get("h"), null);
+  assert.deepEqual([..."abcdefg"].map((key) => slots.get(key)), [0, 1, 2, 3, 4, 5, 6]);
+  // One with a colour already keeps it.
+  assert.deepEqual([...colorSlots(all, all, ["b"])], [...colorSlots(all, all)]);
+  // Nobody with an alert loses a colour to another.
+  const many = colorSlots(all, all, [..."efghijkl"]);
+  assert.ok([..."efghijkl"].every((key) => many.get(key) !== null));
+  assert.equal(new Set([..."efghijkl"].map((key) => many.get(key))).size, 8);
+  assert.equal([...colorSlots(all, all, all).values()].filter((slot) => slot !== null).length, 8);
 });
 
 test("axis values are round and cover the data", () => {
@@ -115,6 +132,13 @@ test("every limit can be edited on the page", () => {
   const known = [...policy.matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]).sort();
   assert.ok(known.length > 20);
   assert.deepEqual(shown, known);
+});
+
+test("limits stand in groups, and none is left out", () => {
+  const rules = [...LEVEL_RULES, ...OTHER_RULES];
+  assert.deepEqual(new Set(rules.map((r) => r.group)), new Set(Object.keys(GROUPS)));
+  const disks = rules.filter((r) => r.group === "disks").map((r) => r.title);
+  assert.deepEqual(disks, ["Disk space", "Disk inodes", "NVMe temperature", "Disk not mounted"]);
 });
 
 const disk = (id: string, path: string, used_pct: number | null, removable = false) =>
@@ -207,7 +231,7 @@ test("alarms are counted by severity, and silenced ones apart", () => {
   const alarm = (severity: string, silenced = false) => ({ severity, silenced }) as never;
   const some = tally([alarm("critical"), alarm("warning"), alarm("warning"), alarm("critical", true)]);
   assert.deepEqual(some, { critical: 1, warning: 2, silenced: 1 });
-  assert.equal(tallyText(some), "1 critical · 2 warnings · 1 silenced");
+  assert.equal(tallyText(some), "1 critical · 2 warnings · 1 muted");
   assert.equal(tallyText(tally([alarm("warning")])), "1 warning");
   assert.equal(tallyText(tally([])), "");
 });
