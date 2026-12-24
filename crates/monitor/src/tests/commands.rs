@@ -135,6 +135,53 @@ async fn no_alarm_is_not_good_news_while_a_machine_is_silent() {
 }
 
 #[tokio::test]
+async fn nodes_lists_every_machine_and_what_needs_attention_first() {
+    let b = mixed_fleet().await;
+    // Until it counts as offline.
+    for _ in 0..3 {
+        b.report("rig-01", hot);
+        b.report("rig-02", |_| {});
+        b.cycle().await;
+    }
+    let off = NodeConfigUpsert {
+        enabled: false,
+        ..node("a-spare")
+    };
+    b.core.create_node(&off).unwrap();
+    b.add("b-new");
+    let text = b.ask("/nodes").await;
+    assert!(text.contains("4 machines, 2 online"), "{text}");
+    let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
+    let order = ["rig-01", "rig-03", "b-new", "rig-02", "a-spare"].map(at);
+    assert!(order.is_sorted(), "{text}");
+    let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap();
+    for part in ["Critical", "CPU 99 °C", "GPU 60 °C"] {
+        assert!(line("rig-01").contains(part), "{part}: {text}");
+    }
+    assert!(line("rig-03").contains("Offline"), "{text}");
+    assert!(line("b-new").contains("No reading yet"), "{text}");
+    assert!(line("a-spare").contains("Disabled"), "{text}");
+}
+
+#[tokio::test]
+async fn nodes_shows_no_old_reading_as_current() {
+    let b = mixed_fleet().await;
+    b.fail("rig-02");
+    b.clock.advance(590);
+    b.cycle().await;
+    let text = b.ask("/nodes").await;
+    let line = text.lines().find(|l| l.contains("rig-02")).unwrap();
+    assert!(line.contains("last reading 10 min ago"), "{text}");
+    assert!(!line.contains("°C"), "{text}");
+}
+
+#[tokio::test]
+async fn nodes_without_any_machine_says_so() {
+    let b = Bench::with_telegram();
+    assert!(b.ask("/nodes").await.contains("No machine is monitored"));
+}
+
+#[tokio::test]
 async fn host_shows_the_alarms_and_readings_of_one_machine() {
     let b = mixed_fleet().await;
     // Phones start a word with a capital letter.
@@ -251,7 +298,7 @@ async fn long_answers_are_cut_between_alarms_and_say_so() {
     for _ in 0..12 {
         b.cycle().await;
     }
-    for question in ["/status", "/alerts", "/host"] {
+    for question in ["/status", "/alerts", "/nodes", "/host"] {
         let text = b.ask(question).await;
         assert!(text.encode_utf16().count() <= 4096, "{question}");
         assert!(text.contains(" more"), "{question}: {text}");
@@ -268,7 +315,14 @@ async fn long_answers_are_cut_between_alarms_and_say_so() {
 #[tokio::test]
 async fn answers_hold_nothing_that_visitors_may_not_see() {
     let b = mixed_fleet().await;
-    for question in ["/status", "/alerts", "/host rig-03", "/host", "/help"] {
+    for question in [
+        "/status",
+        "/alerts",
+        "/nodes",
+        "/host rig-03",
+        "/host",
+        "/help",
+    ] {
         let text = b.ask(question).await;
         assert!(!text.contains(":9110"), "address of a node: {text}");
         assert!(!text.contains("SUPER_SECRET"), "{text}");

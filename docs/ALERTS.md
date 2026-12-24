@@ -44,6 +44,7 @@ Treat the token like a password: whoever has it controls the bot.
 |---|---|
 | `/status` | how many machines are online, which ones do not answer, and whether anything is wrong |
 | `/alerts` | the active alarms, the worst first, and for how long |
+| `/nodes` | all machines with their state and temperatures, those that need attention first |
 | `/host atlas` | alarms, temperatures, use and disks of the machine `atlas`. Without a name you get the list of machines |
 
 To make Telegram suggest them when you type `/`, send `/setcommands` to **@BotFather**, choose your bot, and paste this list:
@@ -51,6 +52,7 @@ To make Telegram suggest them when you type `/`, send `/setcommands` to **@BotFa
 ```text
 status - See if all machines are fine
 alerts - List the active alarms
+nodes - List all machines and their state
 host - Readings of one machine, such as /host atlas
 ```
 

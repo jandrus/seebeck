@@ -5,7 +5,7 @@
 use jiff::Timestamp;
 use seebeck_protocol::{
     AnomalyItem, Filesystem, FleetStatus, FleetSummary, GpuMetrics, GpuPowerState, HostDetail,
-    HostStatus,
+    HostRollup, HostStatus,
 };
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::Notify;
@@ -19,9 +19,10 @@ use crate::storage::StorageError;
 use crate::telegram::{Incoming, MAX_MESSAGE_LEN, escape_html, link, message_len};
 
 /// Name and purpose of each command, as people enter them at @BotFather.
-pub const COMMANDS: [(&str, &str); 3] = [
+pub const COMMANDS: [(&str, &str); 4] = [
     ("status", "See if all machines are fine"),
     ("alerts", "List the active alarms"),
+    ("nodes", "List all machines and their state"),
     ("host", "Readings of one machine, such as /host atlas"),
 ];
 /// Names of silent machines that `/status` shows.
@@ -61,6 +62,7 @@ impl Hearing {
 enum Command {
     Status,
     Alerts,
+    Nodes,
     Host(String),
     Help,
 }
@@ -81,6 +83,7 @@ impl Command {
         match name.to_ascii_lowercase().as_str() {
             "status" => Some(Self::Status),
             "alerts" => Some(Self::Alerts),
+            "nodes" => Some(Self::Nodes),
             "host" => Some(Self::Host(rest.trim().into())),
             "start" | "help" => Some(Self::Help),
             // In a group it may be a command of another bot.
@@ -143,6 +146,7 @@ impl MonitorCore {
         let answer = match command {
             Command::Status => self.status_text(dashboard_url),
             Command::Alerts => self.alerts_text(dashboard_url),
+            Command::Nodes => self.nodes_text(dashboard_url),
             Command::Host(name) => self.host_answer(name, dashboard_url),
             Command::Help => Ok(help_text()),
         };
@@ -187,6 +191,29 @@ impl MonitorCore {
             blocks,
             &link(dashboard_url, None, "Open Seebeck"),
         ))
+    }
+
+    /// Machines that need attention come first, so that a list too long for one message
+    /// never leaves them out.
+    fn nodes_text(&self, dashboard_url: &str) -> Result<String, StorageError> {
+        let mut s = self.fleet_summary(ReadScope::of(None))?;
+        let foot = link(dashboard_url, None, "Open Seebeck");
+        if s.hosts.is_empty() {
+            return Ok(fit(
+                "❔ <b>No machine is monitored</b>".into(),
+                vec![],
+                &foot,
+            ));
+        }
+        s.hosts
+            .sort_by(|a, b| (urgency(a.status), &a.host).cmp(&(urgency(b.status), &b.host)));
+        let c = &s.counts;
+        let head = format!(
+            "<b>{} machines, {} online</b>",
+            c.total_hosts, c.online_hosts
+        );
+        let lines = s.hosts.iter().map(node_line).collect();
+        Ok(fit(head, lines, &foot))
     }
 
     fn host_answer(&self, wanted: &str, dashboard_url: &str) -> Result<String, StorageError> {
@@ -281,6 +308,59 @@ fn doubts(s: &FleetSummary) -> Vec<String> {
     out
 }
 
+fn urgency(status: HostStatus) -> u8 {
+    match status {
+        HostStatus::Critical => 0,
+        HostStatus::Offline => 1,
+        HostStatus::Stale => 2,
+        HostStatus::Degraded => 3,
+        HostStatus::Pending => 4,
+        HostStatus::Online => 5,
+        HostStatus::Disabled => 6,
+    }
+}
+
+fn status_name(status: HostStatus) -> &'static str {
+    match status {
+        HostStatus::Online => "Online",
+        HostStatus::Degraded => "Degraded",
+        HostStatus::Critical => "Critical",
+        HostStatus::Offline => "Offline",
+        HostStatus::Stale => "Stale",
+        HostStatus::Pending => "No reading yet",
+        HostStatus::Disabled => "Disabled",
+    }
+}
+
+fn status_icon(status: HostStatus) -> &'static str {
+    match status {
+        HostStatus::Online => "🟢",
+        HostStatus::Degraded => "⚠️",
+        HostStatus::Critical => "🚨",
+        HostStatus::Offline => "🔴",
+        HostStatus::Stale | HostStatus::Pending => "❔",
+        HostStatus::Disabled => "⏸",
+    }
+}
+
+fn node_line(h: &HostRollup) -> String {
+    let mut parts = vec![format!("<b>{}</b>", escape_html(&h.host))];
+    // Online is what the icon says.
+    if h.status != HostStatus::Online {
+        parts.push(status_name(h.status).into());
+    }
+    if h.status.is_reporting() {
+        let temperatures = [("CPU", h.cpu_temp_c), ("GPU", h.max_gpu_temp_c)];
+        let known = temperatures.map(|(name, t)| Some(format!("{name} {}", celsius(t)?)));
+        parts.extend(known.into_iter().flatten());
+    } else if h.enabled
+        && let Some(age) = h.data_age_sec
+    {
+        parts.push(format!("last reading {} ago", duration(age)));
+    }
+    format!("{} {}", status_icon(h.status), parts.join(" · "))
+}
+
 fn icon_of(a: &AnomalyItem) -> &'static str {
     match a.silenced {
         true => "🔕",
@@ -301,16 +381,11 @@ fn alarm_text(a: &AnomalyItem, now: Timestamp) -> String {
 
 fn host_text(d: &HostDetail, now: Timestamp, foot: &str) -> String {
     let r = &d.rollup;
-    let status = match r.status {
-        HostStatus::Online => "Online",
-        HostStatus::Degraded => "Degraded",
-        HostStatus::Critical => "Critical",
-        HostStatus::Offline => "Offline",
-        HostStatus::Stale => "Stale",
-        HostStatus::Pending => "No reading yet",
-        HostStatus::Disabled => "Disabled",
-    };
-    let head = format!("<b>{}</b> · {status}", escape_html(&r.host));
+    let head = format!(
+        "<b>{}</b> · {}",
+        escape_html(&r.host),
+        status_name(r.status)
+    );
     let mut blocks = Vec::new();
     for a in d.active_alerts.iter().map(anomaly) {
         blocks.push(format!("{} {}", icon_of(&a), alarm_text(&a, now)));

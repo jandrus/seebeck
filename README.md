@@ -146,6 +146,7 @@ The Telegram bot that sends the alerts also answers questions. It answers only i
 |---|---|
 | `/status` | how many machines are online, and whether anything is wrong |
 | `/alerts` | the active alarms, and for how long |
+| `/nodes` | all machines with their state and temperatures |
 | `/host atlas` | temperatures, use and disks of one machine |
 
 Telegram can suggest these commands when you type `/`. When you create the bot, send `/setcommands` to **@BotFather**, choose your bot, and paste this list:
@@ -153,6 +154,7 @@ Telegram can suggest these commands when you type `/`. When you create the bot, 
 ```text
 status - See if all machines are fine
 alerts - List the active alarms
+nodes - List all machines and their state
 host - Readings of one machine, such as /host atlas
 ```
 
