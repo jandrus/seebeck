@@ -1,3 +1,4 @@
+import { tally, tallyText } from "../alarms";
 import { refresh } from "../app";
 import { chartHolder } from "../charts";
 import { fullest, fullness, shortened, size } from "../disks";
@@ -16,6 +17,7 @@ import {
   gpuName,
   gpuTable,
   hostLink,
+  notKnown,
   severity,
   temperature,
   visibleHosts,
@@ -46,7 +48,7 @@ function filters(): Html {
 
 function kpis(): Html {
   const summary = state.summary;
-  if (!summary) return html`<div class="empty-state">Loading…</div>`;
+  if (!summary) return notKnown();
   const c = summary.counts;
   const missing = [
     [c.offline_hosts, "offline"],
@@ -54,7 +56,7 @@ function kpis(): Html {
     [c.pending_hosts, "without a reading yet"],
     [c.disabled_hosts, "disabled"],
   ].flatMap(([n, label]) => (n ? [`${n} ${label}`] : []));
-  const silent = c.total_hosts - c.online_hosts;
+  const silent = summary.hosts.filter((h) => h.enabled && !isReporting(h.status));
 
   const live = new Set(summary.hosts.filter((h) => isReporting(h.status)).map((h) => h.host));
   const cpu = summary.hosts
@@ -68,44 +70,53 @@ function kpis(): Html {
   const gpuLevel = gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpuName(gpu));
 
   const alarmLevel = { healthy: null, unknown: null, degraded: "warning", critical: "critical" } as const;
-  const alarmWord = { healthy: "OK", unknown: "Unknown", degraded: "Degraded", critical: "Critical" };
+  // The severity of alarms stands below their number. A monitor problem is not an alarm.
+  const problem = c.firing_alerts === 0 && "Monitor problem";
+  const alarmWord = { healthy: "OK", unknown: "Unknown", degraded: problem, critical: problem };
+  const alarmText = [tallyText(tally(summary.anomalies)), c.sensor_errors > 0 && count(c.sensor_errors, "sensor error")];
 
   return html`<section class="kpi-grid">
     ${card(
       "Hosts reporting",
-      c.offline_hosts > 0 ? "critical" : silent > 0 ? "warning" : null,
+      c.offline_hosts > 0 ? "critical" : silent.length > 0 ? "warning" : null,
       html`${c.online_hosts} <small>/ ${c.total_hosts}</small>`,
-      missing.join(" · ") || (c.total_hosts ? "All hosts are reporting" : "No hosts yet")
+      missing.join(" · ") || (c.total_hosts ? "All hosts are reporting" : "No hosts yet"),
+      silent.length === 1 && silent[0]
     )}
     ${card("GPUs", null, String(c.total_gpus), `${c.nvidia_gpus} NVIDIA · ${c.amd_gpus} AMD · ${count(c.mixed_gpu_hosts, "mixed host")}`)}
     ${card(
       "Hottest CPU",
       cpuLevel,
       cpu ? `${cpu.cpu_temp_c!.toFixed(1)} °C` : "—",
-      cpu ? `${cpu.host} · ${cpu.cpu_model ?? ""}` : "No current reading"
+      cpu ? `${cpu.host} · ${cpu.cpu_model ?? ""}` : "No current reading",
+      cpu
     )}
     ${card(
       "Hottest GPU",
       gpuLevel,
       gpu ? `${gpu.temp_c!.toFixed(1)} °C` : "—",
-      gpu ? `${gpu.host} · ${gpuName(gpu)}` : "No current reading"
+      gpu ? `${gpu.host} · ${gpuName(gpu)}` : "No current reading",
+      gpu
     )}
     ${card(
       "Fullest disk",
       disk?.level,
       disk ? fullness(disk.disk.used_pct!) : "—",
-      disk ? `${disk.host} · ${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : "No current reading"
+      disk ? `${disk.host} · ${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : "No current reading",
+      disk
     )}
     ${card(
       "Active alarms",
       alarmLevel[summary.fleet_status],
       html`${c.firing_alerts} <small>${alarmWord[summary.fleet_status]}</small>`,
-      `${count(c.sensor_errors, "sensor error")} · ${count(c.silenced_alerts, "silenced alarm")}`
+      alarmText.filter(Boolean).join(" · ") || "None silenced",
+      "alerts"
     )}
   </section>`;
 }
 
 function hostTable(): Html {
+  if (!state.summary) return notKnown();
   const hosts = visibleHosts();
   if (hosts.length === 0) {
     return html`<div class="empty-state">No hosts yet. ${can("manage_nodes")
@@ -125,7 +136,7 @@ function hostRow(h: HostRollup): Html {
     [h.amd_gpu_count, "AMD"],
     [h.gpu_count - h.nvidia_gpu_count - h.amd_gpu_count, "other"],
   ].flatMap(([n, vendor]) => (n ? [`${n} ${vendor}`] : []));
-  return html`<tr class="${h.status === "critical" || h.status === "offline" ? "row-crit" : ""} ${old && "old"}">
+  return html`<tr class="${h.status === "critical" || h.status === "offline" ? "row-crit" : ""} ${old && "old"} opens">
     <td>${hostLink(h.host, "host")}
       ${h.url && html`<span class="note">${h.url}</span>`}</td>
     <td>${statusPill(h.status)}
@@ -159,6 +170,11 @@ export const dashboard: View = {
     <div class="content">
       <div data-live="kpis"></div>
       <section class="panel">
+        <div class="panel-header"><h2 class="panel-title">Active alarms</h2>
+          <button class="btn small" data-action="openAlerts">View all</button></div>
+        <div data-live="alarms"></div>
+      </section>
+      <section class="panel">
         <div class="panel-header"><h2 class="panel-title">Hosts</h2>
           ${can("manage_nodes") && html`<button class="btn small" data-action="addHost">Add host</button>`}</div>
         <div class="table-wrap" data-live="hosts"></div>
@@ -177,11 +193,6 @@ export const dashboard: View = {
       </section>
       <section class="bottom-grid">
         ${slots.map(chartPanel)}
-        <div class="panel">
-          <div class="panel-header"><h2 class="panel-title">Active alarms</h2>
-            <button class="btn small" data-action="openAlerts">View all</button></div>
-          <div data-live="alarms"></div>
-        </div>
       </section>
     </div>`,
   live: {

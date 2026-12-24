@@ -15,6 +15,8 @@
   --amber-bg: rgba(255, 152, 48, 0.16);
   --red: #f2495c;
   --red-bg: rgba(242, 73, 92, 0.17);
+  /* For small text. The other red is too dark for it. */
+  --red-text: #ff7b8a;
   --blue: #5794f2;
   --blue-bg: rgba(87, 148, 242, 0.15);
   --purple: #b877d9;
@@ -28,10 +30,15 @@
   --series-6: #0aac23;
   --series-7: #9887ef;
   --series-8: #eb6263;
-  --series-rest: #565b66;
+  --series-rest: #707886;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* The page holds its place by itself, because Safari does not. See draw() in app.ts. */
+html { overflow-anchor: none; }
+
+::placeholder { color: var(--text-muted); opacity: 1; }
 
 body {
   background: var(--bg-canvas);
@@ -105,7 +112,7 @@ body {
   position: absolute;
   top: 3px;
   right: 3px;
-  background: var(--red);
+  background: #c92a3e;
   color: #fff;
   font-size: 9px;
   font-weight: 700;
@@ -168,7 +175,7 @@ body {
 .btn:hover { border-color: var(--blue); color: var(--text-bright); }
 .btn.primary { background: #2663c7; border-color: #3b7be3; color: #fff; font-weight: 600; }
 .btn.primary:hover { background: #3172dc; }
-.btn.danger { background: rgba(242, 73, 92, 0.15); border-color: rgba(242, 73, 92, 0.45); color: #ff7b8a; }
+.btn.danger { background: rgba(242, 73, 92, 0.15); border-color: rgba(242, 73, 92, 0.45); color: var(--red-text); }
 .btn.danger:hover { background: rgba(242, 73, 92, 0.28); color: #fff; }
 .btn.small { padding: 3px 8px; font-size: 11.5px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -208,9 +215,10 @@ body {
   color: var(--text-bright);
   border: none;
   padding: 4px 10px;
-  outline: none;
   cursor: pointer;
 }
+/* Around the field it would be cut off. */
+.var-chip select:focus-visible, .tab-btn:focus-visible { outline-offset: -2px; }
 
 .content {
   padding: 14px 18px 28px;
@@ -247,6 +255,9 @@ body {
 .kpi-card.warn { border-color: rgba(255, 152, 48, 0.5); background: linear-gradient(180deg, rgba(255, 152, 48, 0.1) 0%, #181b1f 80%); }
 .kpi-card.crit { border-color: rgba(242, 73, 92, 0.55); background: linear-gradient(180deg, rgba(242, 73, 92, 0.12) 0%, #181b1f 80%); }
 
+a.kpi-card { color: inherit; text-decoration: none; }
+a.kpi-card:hover { border-color: var(--blue); }
+a.kpi-card .kpi-label::after { content: " ›"; }
 .kpi-label { font-size: 12px; color: var(--text-muted); font-weight: 500; }
 .kpi-val { font-size: 26px; font-weight: 700; line-height: 1.15; color: var(--text-bright); }
 .kpi-val small { font-size: 14px; font-weight: 600; color: var(--text-muted); }
@@ -255,7 +266,7 @@ body {
 .kpi-sub { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .c-green { color: var(--green); }
-.c-red { color: var(--red); }
+.c-red { color: var(--red-text); }
 
 .panel {
   background: var(--bg-panel);
@@ -303,8 +314,10 @@ tbody td {
 
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--bg-panel-hover); }
+.opens { cursor: pointer; }
 /* Readings that are not current. The name and status stay clear. */
-tbody tr.old > td:nth-child(n + 3) { opacity: 0.55; }
+tbody tr.old td, tbody tr.old .pill.plain { color: var(--text-muted); }
+tbody tr.old .gauge-fill { background: #4e5463; }
 td.wrap, .note.wrap { white-space: normal; min-width: 220px; }
 tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 
@@ -320,7 +333,7 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 
 .pill.ok { background: var(--green-bg); color: var(--green); }
 .pill.warn { background: var(--amber-bg); color: var(--amber); }
-.pill.crit { background: var(--red-bg); color: var(--red); }
+.pill.crit { background: var(--red-bg); color: var(--red-text); }
 .pill.muted { background: #22262e; color: var(--text-muted); }
 .pill.plain { background: none; padding-left: 0; font-weight: 600; font-size: 12.5px; color: var(--text-primary); }
 
@@ -366,7 +379,7 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 /* Bottom Charts & Alerts */
 .bottom-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1.1fr 0.95fr;
+  grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
 
@@ -376,7 +389,8 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 
 /* No padding: the chart measures this element to fill it. */
 .chart-wrap { position: relative; margin: 10px 12px; }
-.chart-wrap svg { display: block; }
+/* A finger reads values by moving sideways, and scrolls the page up and down. */
+.chart-wrap svg { display: block; touch-action: pan-y pinch-zoom; }
 .chart-wrap text { fill: var(--text-muted); font-size: 10.5px; }
 .chart-wrap .grid { stroke: var(--border); }
 .chart-wrap .limit { stroke: var(--text-muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
@@ -397,6 +411,7 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
   white-space: nowrap;
   pointer-events: none;
   z-index: 5;
+  max-width: 100%;
 }
 .tooltip strong { color: var(--text-bright); }
 .legend-wrap { max-height: 200px; overflow-y: auto; margin-top: 6px; }
@@ -417,7 +432,14 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 .facts dt { color: var(--text-muted); }
 .facts dd { min-width: 0; overflow-wrap: anywhere; }
 
-.alert-list { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.alert-list {
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 8px;
+}
+.alert-list > .btn { place-self: center start; }
+[data-live="alarms"] .empty-state { padding: 12px 14px; text-align: left; }
 .alert-item {
   background: #14171c;
   border: 1px solid var(--border);
@@ -427,7 +449,10 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 }
 .alert-item.warning { border-left-color: var(--amber); }
 .alert-item .btn { margin-top: 6px; }
-.alert-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.alert-item.opens:hover { background: var(--bg-panel-hover); }
+.alert-head { display: flex; align-items: center; gap: 8px; }
+.alert-head > strong { flex: 1; }
+.alert-head > .note { white-space: nowrap; }
 
 /* Forms & Settings */
 .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding: 0 14px; background: #14171c; }
@@ -440,6 +465,11 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
   font-weight: 600;
   font-size: 12.5px;
   cursor: pointer;
+}
+@media (max-width: 640px) {
+  .tabs { flex-wrap: wrap; gap: 0; padding: 0 4px; }
+  .tab-btn { padding: 9px 10px; }
+  .kpi-sub { white-space: normal; overflow-wrap: anywhere; }
 }
 .tab-btn.active { color: var(--blue); border-bottom-color: var(--blue); }
 
@@ -520,7 +550,7 @@ tbody tr.row-crit { background: rgba(242, 73, 92, 0.08); }
 .modal-card::backdrop { background: rgba(0, 0, 0, 0.65); }
 .modal-card form { display: flex; flex-direction: column; gap: 14px; }
 .modal-card h3 { color: var(--text-bright); }
-.form-error { color: #ff7b8a; font-size: 12.5px; }
+.form-error { color: var(--red-text); font-size: 12.5px; }
 
 .code-block {
   background: #0e1015;

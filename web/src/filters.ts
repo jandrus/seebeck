@@ -17,7 +17,7 @@ export function hostChoice(): Html {
   return html`<div class="var-chip">
     <label for="hostSel">Host</label>
     <select id="hostSel" data-key="host" data-change="host">
-      <option value="">All (${hosts.length})</option>
+      <option value="">All${state.summary && ` (${hosts.length})`}</option>
       ${hosts.map((h) => html`<option value="${h.host}"${flag("selected", state.host === h.host)}>${h.host}</option>`)}
       ${!known && html`<option value="${state.host}" selected>${state.host} (unknown)</option>`}
     </select>

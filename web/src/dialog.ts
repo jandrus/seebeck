@@ -1,4 +1,5 @@
 import { errorText, html, type Html } from "./dom";
+import { isEdited } from "./forms";
 import { SOURCE_URL } from "./source";
 
 interface DialogOptions {
@@ -72,6 +73,25 @@ export function openDialog(options: DialogOptions): Promise<boolean> {
 
 export function confirmDialog(title: string, intro: string, submit: string): Promise<boolean> {
   return openDialog({ title, intro, submit, danger: true });
+}
+
+/** The form with changes that are not saved. Its `data-unsaved` names what it holds. */
+export function unsavedForm(): HTMLFormElement | undefined {
+  return [...document.querySelectorAll<HTMLFormElement>("form[data-unsaved]")].find(isEdited);
+}
+
+/** Asks before unsaved changes are lost. False means: stay where you are. */
+export async function mayLeave(): Promise<boolean> {
+  const form = unsavedForm();
+  if (!form) return true;
+  if (document.querySelector("dialog[open]")) return false;
+  const discard = await confirmDialog(
+    "Discard your changes?",
+    `${form.dataset.unsaved} that you changed are not saved yet.`,
+    "Discard changes"
+  );
+  if (discard) form.reset();
+  return discard;
 }
 
 /** The value of a named field. */

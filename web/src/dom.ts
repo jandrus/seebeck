@@ -41,10 +41,11 @@ export function show(el: HTMLElement, content: Html): void {
   if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) return;
 
   const active = document.activeElement;
-  const key = el.contains(active) && active instanceof HTMLElement ? active.dataset.key : undefined;
+  // A chart is an SVG element, which can have the focus as well.
+  const key = el.contains(active) ? (active as HTMLElement | SVGElement).dataset.key : undefined;
   el.innerHTML = content.text;
   shown.set(el, content.text);
-  if (key) el.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  if (key) el.querySelector<HTMLElement | SVGElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
 /**

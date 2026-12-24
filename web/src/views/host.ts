@@ -1,3 +1,4 @@
+import { tally, tallyText } from "../alarms";
 import { api } from "../api";
 import { chartHolder } from "../charts";
 import { fullest, fullness, shortened, size } from "../disks";
@@ -14,6 +15,7 @@ import {
   driveTable,
   gpuName,
   gpuTable,
+  notKnown,
   severity,
   visibleDisks,
   visibleGpus,
@@ -80,7 +82,7 @@ function filters(): Html {
 
 function cards(): Html {
   const host = rollup();
-  if (!host) return html``;
+  if (!host) return notKnown();
   const live = isReporting(host.status);
   const snapshot = current().detail?.snapshot;
   const none = "No current reading";
@@ -92,8 +94,8 @@ function cards(): Html {
     .sort((a, b) => b.temp_c! - a.temp_c!)[0];
   const disk = live ? fullest(visibleDisks(), state.summary?.anomalies ?? []) : undefined;
   const alarms = state.summary?.anomalies.filter((a) => a.host === host.host) ?? [];
-  const active = alarms.filter((a) => !a.silenced);
-  const worst = active.some((a) => a.severity === "critical") ? "critical" : active.length ? "warning" : null;
+  const counts = tally(alarms);
+  const worst = counts.critical > 0 ? "critical" : counts.warning > 0 ? "warning" : null;
 
   return html`<section class="kpi-grid">
     ${card(
@@ -126,20 +128,20 @@ function cards(): Html {
       disk ? fullness(disk.disk.used_pct!) : "—",
       disk ? `${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : none
     )}
-    ${card("Active alarms", worst, String(active.length), count(alarms.length - active.length, "silenced alarm"))}
+    ${card("Active alarms", worst, String(counts.critical + counts.warning), tallyText(counts) || "None silenced")}
   </section>`;
 }
 
 function about(): Html {
   const host = rollup();
-  if (!host) return html``;
+  if (!host) return notKnown();
   const snapshot = current().detail?.snapshot;
   const facts: [name: string, value: Html | string | false | null | undefined][] = [
     ["Status", html`${statusPill(host.status)} ${readingAge(host)}`],
     ["Problem", !isReporting(host.status) && host.status !== "disabled" && host.last_error],
     ["Address", host.url],
     ["System", snapshot && `${snapshot.os_pretty}, Linux ${snapshot.kernel}`],
-    ["Running for", snapshot && duration(snapshot.uptime_sec)],
+    ["Running for", snapshot && `${duration(snapshot.uptime_sec)}${isReporting(host.status) ? "" : " at the last reading"}`],
     ["Processor", host.cpu_model],
     ["Memory", host.mem_total_bytes ? gib(host.mem_total_bytes) : null],
     ["seebeck-node", snapshot && `Version ${snapshot.node_version}`],
@@ -152,20 +154,42 @@ function about(): Html {
 }
 
 function sensors(): Html {
-  const list = current().detail?.snapshot?.cpu.sensors ?? [];
+  const { detail } = current();
+  if (!detail) return notKnown();
+  const list = detail.snapshot?.cpu.sensors ?? [];
+  const old = !isReporting(rollup()?.status ?? "pending");
   if (list.length === 0) return html`<div class="empty-state">No other temperature sensors.</div>`;
   const degrees = (v?: number | null) => (v == null ? html`<span class="note">—</span>` : `${v.toFixed(1)} °C`);
   return html`<table>
     <thead><tr><th>Sensor</th><th>Temperature</th><th>Highest allowed</th></tr></thead>
     <tbody>${list.map(
-      (s) => html`<tr><td>${s.chip} <span class="note">${s.label}</span></td>
+      (s) => html`<tr class="${old && "old"}"><td>${s.chip} <span class="note">${s.label}</span></td>
         <td>${degrees(s.temp_c)}</td><td>${degrees(s.crit_c ?? s.high_c)}</td></tr>`
     )}</tbody>
   </table>`;
 }
 
+/** The title over current readings. Those of a silent host stand under their age instead. */
+const heading = (now: string, otherwise: string) => (): Html => {
+  const host = rollup();
+  if (!host || isReporting(host.status)) return html`${now}`;
+  return html`${otherwise} ${statusPill(host.status)} ${readingAge(host)}`;
+};
+
+const TITLES = {
+  gpusTitle: heading("Now", "GPUs"),
+  disksTitle: heading("Local disks now", "Local disks"),
+  drivesTitle: heading("NVMe drives now", "NVMe drives"),
+  sensorsTitle: heading("Temperature sensors", "Temperature sensors"),
+};
+
 const panel = (title: string, live: string) => html`<section class="panel">
   <div class="panel-header"><h3 class="panel-title">${title}</h3></div>
+  <div class="table-wrap" data-live="${live}"></div>
+</section>`;
+
+const readingsPanel = (live: "gpus" | "disks" | "drives" | "sensors") => html`<section class="panel">
+  <div class="panel-header"><h3 class="panel-title" data-live="${live}Title"></h3></div>
   <div class="table-wrap" data-live="${live}"></div>
 </section>`;
 
@@ -183,22 +207,23 @@ export const hostPage: View = {
     return html`<div data-live="filters"></div>
       <div class="content">
         <div data-live="cards"></div>
-        <div class="chart-grid">${panel("This machine", "about")}${panel("Active alarms", "alarms")}</div>
+        <div class="chart-grid">${panel("Active alarms", "alarms")}${panel("This machine", "about")}</div>
         <h2 class="part-title">Processor and memory</h2>
         <div class="chart-grid" data-live="processorCharts"></div>
         <h2 class="part-title">GPUs</h2>
-        ${panel("Now", "gpus")}
+        ${readingsPanel("gpus")}
         <div class="chart-grid" data-live="gpuCharts"></div>
         <h2 class="part-title">Disks</h2>
-        ${panel("Local disks now", "disks")}
-        ${panel("NVMe drives now", "drives")}
+        ${readingsPanel("disks")}
+        ${readingsPanel("drives")}
         <div class="chart-grid" data-live="diskCharts"></div>
         <h2 class="part-title">More</h2>
-        ${panel("Temperature sensors", "sensors")}
+        ${readingsPanel("sensors")}
         ${panel("Past alerts", "past")}
       </div>`;
   },
   live: {
+    ...TITLES,
     filters,
     cards,
     about,
@@ -212,7 +237,7 @@ export const hostPage: View = {
     sensors,
     past: () => {
       const { past } = current();
-      return past ? pastAlerts(past) : html`<div class="empty-state">Loading…</div>`;
+      return past ? pastAlerts(past) : notKnown();
     },
   },
   load: async () => {
