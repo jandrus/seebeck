@@ -113,6 +113,8 @@ The files are in this source code:
 | Arch Linux, CachyOS | [`packaging/aur/`](../packaging/aur): `seebeck`, `seebeck-node-bin`, `seebeck-monitor-bin` | AUR |
 | Debian, Ubuntu | [`packaging/nfpm/`](../packaging/nfpm) | an APT repository signed with GPG (DEB822 format), published by the [release workflow](../.github/workflows/release.yml) |
 
+**A package you build yourself** with `makepkg` uses the compiler settings of your system. On CachyOS these say `target-cpu=native`, so the package may run only on processors like yours. On another machine the programs then stop with `status=4/ILL`. For such a package, set `RUSTFLAGS=""` in `/etc/makepkg.conf.d/rust.conf` and replace `-march=native` with `-march=x86-64` in `/etc/makepkg.conf`.
+
 After the release, [`scripts/install.sh`](../scripts/install.sh) will install the right package, ask a few questions and start the service:
 
 ```bash
