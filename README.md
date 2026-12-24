@@ -217,12 +217,13 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 
 | Part | State |
 |---|---|
-| Linux x86-64 with one NVIDIA GPU | **Tested** on a real machine |
+| Linux x86-64 with one or several NVIDIA GPUs | **Tested** on real machines |
+| AMD GPUs, also next to NVIDIA cards | Plausible readings on two real machines, with a Radeon RX 5000 card and with the graphics part of a Ryzen processor. Their alerts were tested only with simulated machines |
 | Local disks | **Tested** with ext4 and FAT on one real NVMe drive, beside mounted NFS shares, which it left alone |
 | Btrfs, XFS, F2FS, exFAT, NTFS, LVM, LUKS, RAID, SATA and USB disks, a pulled drive, a dead NFS server | **Tested** in a virtual machine with the installed services, not yet on real disks |
 | RAID cards, SAS, SD cards, iSCSI, Fibre Channel | Built in, tested only with prepared system files |
-| Several machines together | Tested with simulated machines |
-| AMD GPUs, several GPUs in one machine, ARM64 | Built in, **not yet tested on real hardware** |
+| Several machines together | Tested with simulated machines. Four real ones have just started |
+| ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
 | Telegram | Built in, no real message sent yet |
 | Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
