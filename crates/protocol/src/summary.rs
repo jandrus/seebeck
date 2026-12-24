@@ -381,6 +381,9 @@ pub struct MonitorHealth {
     pub hosts_online: usize,
     pub alerts_firing: usize,
     pub db_size_bytes: u64,
+    /// How many days of readings are kept.
+    #[serde(default)]
+    pub history_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

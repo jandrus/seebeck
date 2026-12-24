@@ -206,6 +206,44 @@ fn history_can_be_read_while_the_database_is_busy() {
 }
 
 #[test]
+fn a_series_summarises_every_sample_and_leaves_out_empty_buckets() {
+    let (_dir, path) = v1_database();
+    let storage = Storage::open(&path).unwrap();
+    storage.execute("DELETE FROM host_samples");
+    // 100 readings a second apart, a long silence with one reading without a value, one more.
+    storage.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 99)
+         INSERT INTO host_samples (node_id, ts, cpu_temp_c) SELECT 1, 1000 + i, (i * 37) % 100 FROM n",
+    );
+    storage.execute("INSERT INTO host_samples (node_id, ts, cpu_temp_c) VALUES (1, 5000, NULL), (1, 9000, 200.5)");
+    let s = storage
+        .query_series(SeriesOf::Host(1), "cpu_temp_c", 1000, 50)
+        .unwrap();
+    assert_eq!((s.samples, s.min, s.max), (101, Some(0.0), Some(200.5)));
+    assert_eq!((s.avg, s.p95), (Some(51.0), Some(95.0)));
+    let points: Vec<_> = s
+        .points
+        .iter()
+        .map(|p| (p.ts.as_second(), p.value, p.min, p.max))
+        .collect();
+    assert_eq!(
+        points,
+        [
+            (1024, 48.5, 0.0, 99.0),
+            (1074, 50.5, 1.0, 98.0),
+            (9000, 200.5, 200.5, 200.5)
+        ]
+    );
+    let none = storage
+        .query_series(SeriesOf::Host(1), "cpu_temp_c", 9001, 50)
+        .unwrap();
+    assert_eq!(
+        (none.samples, none.min, none.avg, none.p95),
+        (0, None, None, None)
+    );
+}
+
+#[test]
 fn a_v1_override_keeps_only_what_differs() {
     let (_dir, path) = v1_database();
     let storage = Storage::open(&path).unwrap();

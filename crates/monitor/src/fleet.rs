@@ -524,6 +524,7 @@ impl MonitorCore {
             hosts_online: 0,
             alerts_firing: 0,
             db_size_bytes: self.storage.db_size_bytes(),
+            history_days: self.options.retention.sample_days,
         };
         let filled = self
             .fleet_summary(ReadScope::of(None))
