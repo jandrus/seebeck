@@ -8,7 +8,7 @@ use collector::hwmon::HwmonReader;
 use collector::pci_ids::PciIdDb;
 use collector::procfs::ProcfsReader;
 use collector::{DiskScans, GpuSample, GpuSource, HostSample, HostSource, LinuxHost};
-use config::NodeConfig;
+use config::{ConfigError, NodeConfig};
 use disks::no_disks;
 use sampler::Sampler;
 use seebeck_protocol::{
@@ -661,6 +661,27 @@ fn setup_refuses_to_replace_a_config_it_cannot_read() {
     fs::write(&path, "bind = 0.0.0.0:9110\n").unwrap();
     assert!(setup::run_setup(setup_options(&path)).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "bind = 0.0.0.0:9110\n");
+}
+
+#[test]
+fn setup_leaves_a_config_alone_that_already_says_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node.toml");
+    let written = "# my notes\nallow_from = [\"10.0.1.5\"]\n";
+    fs::write(&path, written).unwrap();
+    setup::run_setup(setup_options(&path)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+}
+
+#[test]
+fn a_config_managed_by_the_system_says_where_to_change_it() {
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    let read_only = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
+    let path = Path::new("/etc/seebeck/node.toml");
+    assert!(!ConfigError::write(path, full).to_string().contains("NixOS"));
+    let text = ConfigError::write(path, read_only).to_string();
+    assert!(text.contains("/etc/seebeck/node.toml"), "{text}");
+    assert!(text.contains("services.seebeck-node.settings"), "{text}");
 }
 
 #[test]

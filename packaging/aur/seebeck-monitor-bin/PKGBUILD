@@ -1,5 +1,5 @@
 # Maintainer: jandrus <jlandrus@protonmail.com>
-# Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
+# Before publishing, scripts/release/aur.sh replaces SKIP with the checksums of the release.
 pkgname=seebeck-monitor-bin
 pkgver=0.2.0
 pkgrel=1
@@ -11,6 +11,7 @@ depends=('glibc')
 provides=('seebeck-monitor')
 conflicts=('seebeck-monitor')
 backup=('etc/seebeck/monitor.toml')
+install=seebeck-monitor.install
 source_x86_64=("${url}/releases/download/v${pkgver}/seebeck-monitor-${pkgver}-x86_64-linux-gnu.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/seebeck-monitor-${pkgver}-aarch64-linux-gnu.tar.gz")
 sha256sums_x86_64=('SKIP')

@@ -21,6 +21,11 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error(
+        "{path} cannot be changed here, because the system manages it. On NixOS, set \
+         `services.seebeck-node.settings` in the system configuration instead."
+    )]
+    Managed { path: PathBuf },
     #[error("failed to write config file {path}: {source}")]
     Write {
         path: PathBuf,
@@ -28,6 +33,16 @@ pub enum ConfigError {
     },
     #[error("invalid configuration: {0}")]
     Invalid(String),
+}
+
+impl ConfigError {
+    pub(crate) fn write(path: &Path, source: std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        match source.kind() {
+            std::io::ErrorKind::ReadOnlyFilesystem => Self::Managed { path },
+            _ => Self::Write { path, source },
+        }
+    }
 }
 
 /// An address or network that may read this node, such as `10.0.1.5` or `10.0.1.0/24`.
@@ -149,13 +164,15 @@ impl NodeConfig {
             .collect()
     }
 
+    /// Writes the file, unless it already says the same: that keeps the comments in it, and
+    /// lets setup run where the system manages the file.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         self.validate()?;
+        if path.exists() && Self::load_or_default(path).is_ok_and(|saved| saved == *self) {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            std::fs::create_dir_all(parent).map_err(|e| ConfigError::write(path, e))?;
         }
         let body = format!(
             "# Seebeck Node Configuration (stateless, read-only HTTP GET daemon)\n\
@@ -163,11 +180,7 @@ impl NodeConfig {
              {}",
             toml::to_string_pretty(self).expect("NodeConfig serialization cannot fail")
         );
-        std::fs::write(path, body).map_err(|source| ConfigError::Write {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Ok(())
+        std::fs::write(path, body).map_err(|e| ConfigError::write(path, e))
     }
 }
 

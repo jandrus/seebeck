@@ -16,8 +16,8 @@ anyone signs in.
 
 | Operating system and architecture | Node | Central monitor | Current evidence |
 |---|---|---|---|
-| Linux x86-64 | Primary | Primary | The review's alerting and installation faults are fixed on the `linux-fixes` branch and tested on one NVIDIA machine. AMD, multi-GPU and mixed machines give plausible readings on real hardware since December 2026; a longer run is still open. Disk monitoring was tested with ext4 and FAT on one real NVMe drive, and in a virtual machine with the installed services: a separate `/home`, Btrfs, LVM, LUKS, RAID, SATA, USB, NVMe over TCP, a pulled NVMe drive and a dead NFS server (`scripts/test-disks-vm.sh`). SAS, RAID cards, iSCSI and Fibre Channel have been tested only with prepared system files. |
-| Linux ARM64 | Primary | Primary | Release target configured. Package installation and hardware readings still need verification. |
+| Linux x86-64 | Primary | Primary | The review's alerting and installation faults are fixed on the `linux-fixes` branch and tested on one NVIDIA machine. AMD, multi-GPU and mixed machines give plausible readings on real hardware since December 2026; a longer run is still open. Disk monitoring was tested with ext4 and FAT on one real NVMe drive, and in a virtual machine with the installed services: a separate `/home`, Btrfs, LVM, LUKS, RAID, SATA, USB, NVMe over TCP, a pulled NVMe drive and a dead NFS server (`scripts/test-disks-vm.sh`). The packages were installed in fresh virtual machines with Arch Linux, Debian, Ubuntu and NixOS. SAS, RAID cards, iSCSI and Fibre Channel have been tested only with prepared system files. |
+| Linux ARM64 | Primary | Primary | Release target configured. The packages build, but installation and hardware readings still need verification. |
 | Windows x86-64 | Next, after Linux stabilizes | Secondary, after the Windows node trial | Planned. No Windows build or hardware validation yet. There is no Windows machine to test on. |
 | Windows ARM64 | Future consideration | Future consideration | No commitment. |
 | macOS | Future consideration | Future consideration | No commitment. |

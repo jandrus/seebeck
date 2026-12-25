@@ -18,6 +18,11 @@ pub enum MonitorConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error(
+        "{path} cannot be changed here, because the system manages it. On NixOS, set \
+         `services.seebeck-monitor.settings` in the system configuration instead."
+    )]
+    Managed { path: PathBuf },
     #[error("failed writing config {path}: {source}")]
     Write {
         path: PathBuf,
@@ -25,6 +30,16 @@ pub enum MonitorConfigError {
     },
     #[error("invalid monitor configuration: {0}")]
     Invalid(String),
+}
+
+impl MonitorConfigError {
+    pub(crate) fn write(path: &Path, source: std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        match source.kind() {
+            std::io::ErrorKind::ReadOnlyFilesystem => Self::Managed { path },
+            _ => Self::Write { path, source },
+        }
+    }
 }
 
 /// Bootstrap daemon configuration for `seebeck`.
@@ -142,13 +157,15 @@ impl MonitorConfig {
         Ok(())
     }
 
+    /// Writes the file, unless it already says the same: that keeps the comments in it, and
+    /// lets setup run where the system manages the file.
     pub fn save(&self, path: &Path) -> Result<(), MonitorConfigError> {
         self.validate()?;
+        if path.exists() && Self::load_or_default(path).is_ok_and(|saved| saved == *self) {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| MonitorConfigError::Write {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            std::fs::create_dir_all(parent).map_err(|e| MonitorConfigError::write(path, e))?;
         }
         let body = format!(
             "# Seebeck Central Monitor Bootstrap Configuration\n\
@@ -157,10 +174,6 @@ impl MonitorConfig {
              {}",
             toml::to_string_pretty(self).expect("MonitorConfig serialization cannot fail")
         );
-        std::fs::write(path, body).map_err(|source| MonitorConfigError::Write {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Ok(())
+        std::fs::write(path, body).map_err(|e| MonitorConfigError::write(path, e))
     }
 }

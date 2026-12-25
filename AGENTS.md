@@ -51,6 +51,9 @@ cd web && npm run typecheck && npm test && npm run build
 # the disks of the throwaway machine it makes; about ten minutes from an empty folder)
 ./scripts/test-disks-qemu.sh
 
+# Nix packages and the NixOS services, in three virtual machines (needs Nix and KVM)
+nix flake check -L
+
 # Schema & agent inspection
 cargo run -p seebeck -- schema
 cargo run -p seebeck-node -- doctor --json

@@ -2,7 +2,7 @@ use clap::Parser;
 
 use super::*;
 use crate::cli::Cli;
-use crate::config::MonitorConfig;
+use crate::config::{MonitorConfig, MonitorConfigError};
 use crate::setup::{
     MonitorSetupOptions, TelegramInput, guess_dashboard_url, merge_telegram, read_secret, run_setup,
 };
@@ -68,6 +68,33 @@ async fn headless_setup_can_be_repeated() {
             .unwrap()
             .allow_anonymous_view
     );
+}
+
+#[tokio::test]
+async fn setup_leaves_a_config_alone_that_already_says_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let written = format!(
+        "# my notes\ndb_path = \"{}\"\n",
+        dir.path().join("state/m.db").display()
+    );
+    std::fs::write(dir.path().join("monitor.toml"), &written).unwrap();
+    let mut opts = options(dir.path());
+    (opts.bind, opts.db_path, opts.poll_interval_sec) = (None, None, None);
+    run_setup(opts).await.unwrap();
+    let now = std::fs::read_to_string(dir.path().join("monitor.toml")).unwrap();
+    assert_eq!(now, written);
+}
+
+#[test]
+fn a_config_managed_by_the_system_says_where_to_change_it() {
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    let read_only = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
+    let path = std::path::Path::new("/etc/seebeck/monitor.toml");
+    let text = MonitorConfigError::write(path, full).to_string();
+    assert!(!text.contains("NixOS"), "{text}");
+    let text = MonitorConfigError::write(path, read_only).to_string();
+    assert!(text.contains("/etc/seebeck/monitor.toml"), "{text}");
+    assert!(text.contains("services.seebeck-monitor.settings"), "{text}");
 }
 
 #[tokio::test]

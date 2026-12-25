@@ -1,5 +1,5 @@
 # Maintainer: jandrus <jlandrus@protonmail.com>
-# Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
+# Before publishing, scripts/release/aur.sh replaces SKIP with the checksums of the release.
 pkgname=seebeck-node-bin
 pkgver=0.2.0
 pkgrel=1
@@ -15,6 +15,7 @@ optdepends=(
 provides=('seebeck-node')
 conflicts=('seebeck-node')
 backup=('etc/seebeck/node.toml')
+install=seebeck-node.install
 source_x86_64=("${url}/releases/download/v${pkgver}/seebeck-node-${pkgver}-x86_64-linux-gnu.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/seebeck-node-${pkgver}-aarch64-linux-gnu.tar.gz")
 sha256sums_x86_64=('SKIP')

@@ -1,0 +1,21 @@
+name: Nix
+
+# Builds both packages and tests the services in three virtual NixOS machines.
+on:
+  push:
+    branches: [main]
+    paths: ["flake.*", "nix/**", "packaging/**", "crates/**", "web/**", "Cargo.*", ".github/workflows/nix.yml"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build -L .#seebeck-node .#seebeck-monitor
+      - run: nix flake check -L

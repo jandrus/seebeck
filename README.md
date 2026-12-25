@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#try-it">Try it</a> ·
+  <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#alerts">Alerts</a> ·
   <a href="#scripts-and-ai-agents">Scripts and AI agents</a> ·
@@ -33,9 +33,6 @@
   In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
   The wait before an alert was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
 </sub></p>
-
-> [!IMPORTANT]
-> Seebeck 0.2.0 is **not released yet**. There is nothing to download or install from a package manager. You can [build it from this source code](#try-it) on Linux.
 
 ## Is it for you?
 
@@ -174,9 +171,43 @@ host - Readings of one machine
 
 Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.md) explains Telegram, Gmail and company mail servers, and lists all limits.
 
-## Try it
+## Install
 
-You need Linux, [Rust](https://www.rust-lang.org/tools/install) 1.89 or newer, a C compiler, and [Node.js](https://nodejs.org/) 22 or newer with npm. Node.js is only needed for the build.
+Seebeck is two programs: the **node** on every machine you want to watch, and the **monitor** on one of them.
+
+**Arch Linux, CachyOS** (AUR):
+
+```bash
+yay -S seebeck-node-bin      # on each machine
+yay -S seebeck-monitor-bin   # on one machine
+```
+
+**Debian, Ubuntu:**
+
+```bash
+sudo curl -fsSL https://jandrus.github.io/seebeck/seebeck.sources -o /etc/apt/sources.list.d/seebeck.sources
+sudo apt update
+sudo apt install seebeck-node      # on each machine
+sudo apt install seebeck-monitor   # on one machine
+```
+
+**NixOS**, with the module from this flake (`github:jandrus/seebeck`):
+
+```nix
+# On each machine. 10.0.1.5 is the address of your monitor, the only one that may ask.
+services.seebeck-node = { enable = true; openFirewall = true; settings.allow_from = [ "10.0.1.5" ]; };
+# On one machine
+services.seebeck-monitor = { enable = true; openFirewall = true; };
+```
+
+**Next:** [set up and start both](docs/INSTALLATION.md#set-up-and-start), or see [all steps for NixOS](docs/INSTALLATION.md#nixos).
+
+> [!WARNING]
+> The web page uses plain HTTP, and at first anyone who can reach it can look at the dashboard without an account. Before you open it to a network, read [Security](docs/INSTALLATION.md#security).
+
+## Build it yourself
+
+This also lets you try Seebeck without installing anything. You need Linux, [Rust](https://www.rust-lang.org/tools/install) 1.89 or newer, a C compiler, and [Node.js](https://nodejs.org/) 22 or newer with npm. Node.js is only needed for the build.
 
 **1. Build both programs.** Run this in the folder with the source code:
 
@@ -205,10 +236,7 @@ cargo build --release --workspace
 
 To stop, press <kbd>Ctrl</kbd>+<kbd>C</kbd> in both terminals. To remove the trial, delete all files whose names start with `seebeck.db`.
 
-**Next:** [add more machines and start Seebeck with the system](docs/INSTALLATION.md).
-
-> [!WARNING]
-> The web page uses plain HTTP, and at first anyone who can reach it can look at the dashboard without an account. Before you open it to a network, read [Security](docs/INSTALLATION.md#security).
+**Next:** [install it by hand](docs/INSTALLATION.md#any-other-linux), so that it starts with the system.
 
 ## Scripts and AI agents
 
@@ -260,7 +288,7 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | ARM64 | Built in, **not yet tested on real hardware** |
 | Email | Tested with a test mail server, not yet with a real mailbox |
 | Telegram | **Tested** with a real bot: the test message arrives, and it answers commands. Alerts themselves were tested only with a stand-in for Telegram |
-| Installer, `.deb` packages, release process | Written, not yet tried from start to finish |
+| Packages for Arch Linux, Debian 12 and 13, Ubuntu 24.04 and 26.04, NixOS 26.11 | **Tested** on x86-64 in fresh virtual machines, with both services |
 | Windows x86-64 | Planned after Linux is stable |
 
 If your hardware is in a row that says "not yet", `seebeck-node doctor` shows what Seebeck can read there. The [platform roadmap](docs/PLATFORM-ROADMAP.md) has the details and the plan for Windows.
@@ -269,10 +297,11 @@ If your hardware is in a row that says "not yet", `seebeck-node doctor` shows wh
 
 | Page | What you find there |
 |---|---|
-| [Installation](docs/INSTALLATION.md) | more machines, system services, security, upgrades |
+| [Installation](docs/INSTALLATION.md) | Arch Linux, Debian, Ubuntu, NixOS, security, settings, upgrades |
 | [Alerts](docs/ALERTS.md) | Telegram and its commands, email, all limits and their defaults |
 | [Scripts and AI agents](docs/AUTOMATION.md) | command line, exit codes, MCP, HTTP |
 | [Platform roadmap](docs/PLATFORM-ROADMAP.md) | supported systems, test status, Windows |
+| [Publish a release](docs/RELEASING.md) | for the maintainer: GitHub, APT, AUR |
 | [AGENTS.md](AGENTS.md) | how the code is organised, for people and agents who change it |
 
 ## The name
