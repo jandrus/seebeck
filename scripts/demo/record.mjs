@@ -1,7 +1,7 @@
 // Makes the pictures of the web page for the README. Run it through demo.py, which starts the fleet:
 //
 //   export PLAYWRIGHT=/path/to/node_modules/playwright-core CHROME=/path/to/chrome
-//   scripts/demo/demo.py node scripts/demo/record.mjs tour|phone|stills
+//   scripts/demo/demo.py node scripts/demo/record.mjs tour|phone|stills|limits
 //
 // Needs Playwright, ffmpeg, and Python with Pillow. The files go to docs/media.
 import { createRequire } from "node:module";
@@ -38,24 +38,28 @@ for path, ms in json.load(open(folder + "/list.json")):
         times[-1] += ms
     else:
         images.append(image); times.append(ms)
-images[0].save(target, save_all=True, append_images=images[1:], duration=[min(longest, t) for t in times], loop=0, quality=72, method=6, minimize_size=True)
+images[0].save(target, save_all=True, append_images=images[1:], duration=[min(longest, t) for t in times], loop=0, quality=72, method=4, minimize_size=True)
 print(target, len(images), "frames", sum(min(longest, t) for t in times) / 1000, "s")
 `, FRAMES, target, String(width), String(longest));
 }
 
 const still = (png, name, ...change) => run("magick", png, ...change, "-quality", "88", join(MEDIA, name));
 
-async function open(browser, size, signIn = true) {
-  const page = await browser.newPage(size);
+const LOOK = { locale: "en-US", timezoneId: "UTC" };
+const PHONE = { ...LOOK, viewport: { width: 360, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+
+async function open(browser, look, signIn = true) {
+  const page = await browser.newPage({ ...LOOK, ...look });
   await page.goto(SITE);
   if (signIn) {
     await page.click("[data-action=signIn]");
     await page.fill("input[autocomplete=username]", "admin");
     await page.fill("input[type=password]", "demo-password-123");
     await page.keyboard.press("Enter");
-    await page.waitForSelector("[data-action=signOut]");
+    await page.waitForSelector(".account-btn");
+    await page.mouse.move(0, 500);  // Off the button, which would look touched.
   }
-  await page.selectOption("[data-action=refresh], select:has(option[value='5'])", "5").catch(() => {});
+  await page.selectOption("[data-change=refreshEvery]", "5");
   await page.waitForSelector("#chart1 svg");
   return page;
 }
@@ -70,7 +74,9 @@ const usualLimits = (page) => page.evaluate(async () => {
   });
 });
 
-const alarm = (page, text) => page.locator(".kpi-card", { hasText: "Active alarms" }).filter({ hasText: text }).waitFor({ timeout: 60_000 });
+/** Waits until the menu counts this many alerts. */
+const alerts = (page, count) => page.waitForFunction(
+  (n) => Number(document.querySelector(".rail-badge")?.textContent ?? 0) === n, count, { timeout: 60_000 });
 const glide = (page, top, ms = 700) => page.evaluate(([to, time]) => new Promise((done) => {
   const box = [document.scrollingElement, ...document.querySelectorAll("*")].find((e) => e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY)) ?? document.scrollingElement;
   const from = box.scrollTop, start = performance.now();
@@ -80,13 +86,15 @@ const glide = (page, top, ms = 700) => page.evaluate(([to, time]) => new Promise
     p < 1 ? requestAnimationFrame(step) : done();
   });
 }), [top, ms]);
-/** Where to scroll to, so that this part is at the top of the page. */
+/** Where to scroll to, so that this part is at the top of the page, below the filters that stay in view. */
 const topOf = (page, selector, space = 14) => page.evaluate(([s, gap]) => {
-  const e = document.querySelector(s);
+  const e = document.querySelector(s), bar = document.querySelector("[data-live=filters]");
   const box = [document.scrollingElement, ...document.querySelectorAll("*")].find((x) => x.scrollHeight > x.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(x).overflowY)) ?? document.scrollingElement;
   const top = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
-  return Math.min(box.scrollHeight - box.clientHeight, box.scrollTop + e.getBoundingClientRect().top - top - gap);
+  const covered = bar && getComputedStyle(bar).position === "sticky" ? bar.offsetHeight : 0;
+  return Math.min(box.scrollHeight - box.clientHeight, box.scrollTop + e.getBoundingClientRect().top - top - covered - gap);
 }, [selector, space]);
+const GPUS = "section:has(> [data-live=gpus])", DISKS = "section:has(> [data-live=disks])", GPU_CHARTS = "[data-live=gpuCharts]";
 
 async function tour(browser) {
   const page = await open(browser, { viewport: { width: 1600, height: 1000 } });
@@ -99,15 +107,24 @@ async function tour(browser) {
   });
   let mouse = [700, 560];
   await page.mouse.move(...mouse);
-  const go = async (target) => {
-    const box = await target.boundingBox();
-    const to = [box.x + Math.min(box.width / 2, 40), box.y + box.height / 2];
-    for (let i = 1; i <= 20; i++) {
-      const p = i / 20, q = p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2;
-      await page.mouse.move(mouse[0] + (to[0] - mouse[0]) * q, mouse[1] + (to[1] - mouse[1]) * q);
+  const move = async (to, steps = 20) => {
+    const [x, y] = mouse;
+    for (let i = 1; i <= steps; i++) {
+      const p = i / steps, q = p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2;
+      await page.mouse.move(x + (to[0] - x) * q, y + (to[1] - y) * q);
       await sleep(22);
     }
     mouse = to;
+  };
+  const go = async (target) => {
+    const box = await target.boundingBox();
+    await move([box.x + Math.min(box.width / 2, 40), box.y + box.height / 2]);
+  };
+  /** Moves the pointer through a chart, so that its marker shows the readings of each time. */
+  const read = async (chart, from, to) => {
+    const box = await page.locator(chart).boundingBox();
+    await move([box.x + box.width * from, box.y + box.height * 0.45]);
+    await move([box.x + box.width * to, box.y + box.height * 0.45], 70);
   };
   const click = async (target) => { await go(target); await sleep(150); await target.click(); };
 
@@ -124,31 +141,35 @@ async function tour(browser) {
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 100, everyNthFrame: 1 });
 
   await sleep(2500);
-  await glide(page, await topOf(page, "section:has([data-live=disks])"), 900);
-  await sleep(3000);
+  await glide(page, await topOf(page, DISKS), 900);
+  await sleep(2600);
   await event("gpu_hot");
-  await glide(page, 1e4, 700);
-  await sleep(2500);
   await glide(page, 0, 900);
-  await alarm(page, "Critical");
+  await alerts(page, 1);
   await sleep(2600);
   await click(page.locator("[data-live=hosts] tbody tr", { hasText: "atlas" }).locator("button, a").first());
-  await sleep(2800);
+  await page.waitForSelector("[data-live=gpuCharts] svg");
+  await sleep(2400);
+  await click(page.locator("[data-window='15m']"));
+  await sleep(900);
+  await glide(page, await topOf(page, GPUS), 900);
+  await sleep(1200);
+  await read("[data-live=gpuCharts] svg >> nth=0", 0.35, 0.9);
+  await sleep(2400);
   const red = join(FRAMES, "still.png");
   await page.screenshot({ path: red });
-  await click(page.locator("[data-view=alerts]"));
-  await sleep(2800);
   await cut(async () => {
-    await click(page.locator("[data-view=settings]"));
+    await click(page.locator("#rail [data-view=alerts]"));
+    await sleep(2600);
+    await click(page.locator("#rail [data-view=settings]"));
     await sleep(2600);
     await click(page.getByText("Email", { exact: true }));
     await sleep(2400);
   });
   await event("gpu_cool");
-  await click(page.locator("[data-view=dashboard]"));
+  await click(page.locator("#rail [data-view=dashboard]"));
   await sleep(500);
-  await click(page.getByText("Clear filters"));
-  await alarm(page, "OK");
+  await alerts(page, 0);
   await sleep(2500);
   await cdp.send("Page.stopScreencast");
   const end = Date.now();
@@ -164,81 +185,125 @@ async function tour(browser) {
     if (slower.length && slower.at(-1)[1] < 60) slower[slower.length - 1] = [path, slower.at(-1)[1] + ms];
     else slower.push([path, ms]);
   }
-  animate(slower.map(([path, ms]) => [path, Math.round(ms)]), join(MEDIA, "tour.webp"), 1200, 2200);
+  animate(slower.map(([path, ms]) => [path, Math.round(ms)]), join(MEDIA, "tour.webp"), 1200, 1900);
   still(red, "tour-still.webp", "-resize", "1200x");
 }
 
 async function phone(browser) {
-  const page = await open(browser, { viewport: { width: 360, height: 554 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }, false);
+  const page = await open(browser, { ...PHONE, viewport: { width: 360, height: 640 } }, false);
   const frames = [];
   const shoot = async (ms) => {
     const path = join(FRAMES, `p${String(frames.length).padStart(4, "0")}.png`);
     await page.screenshot({ path });
     frames.push([path, ms]);
   };
-  const scroll = async (from, to, set) => {
-    for (let i = 1; i <= 16; i++) {
-      const p = i / 16;
-      await set(from + (to - from) * (p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2));
-      await shoot(40);
+  const scroll = async (from, to) => {
+    for (let i = 1; i <= 14; i++) {
+      const p = i / 14;
+      await glide(page, from + (to - from) * (p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2), 0);
+      await shoot(45);
     }
   };
-  const down = (top) => glide(page, top, 0);
-  const side = (left) => page.evaluate((x) => { document.querySelector("[data-live=gpus]").scrollLeft = x; }, left);
   await shoot(1800);
   await event("gpu_hot");
-  for (const text of ["", "Critical"]) {
-    if (text) await alarm(page, text); else await sleep(6_000);
-    await shoot(text ? 2200 : 900);
-  }
-  const gpus = await topOf(page, "section:has([data-live=gpus])"), disks = await topOf(page, "section:has([data-live=disks])");
-  await scroll(0, gpus, down);
+  await sleep(6_000);
   await shoot(900);
-  await scroll(0, 170, side);
+  await alerts(page, 1);
+  await sleep(500);
   await shoot(2200);
-  await scroll(gpus, disks, down);
+  const gpus = await topOf(page, GPUS), disks = await topOf(page, DISKS);
+  await scroll(0, gpus);
+  await shoot(2400);
+  await scroll(gpus, disks);
+  await shoot(2200);
+  await sleep(9_000);  // Until the GPU is critical.
+  await glide(page, gpus, 0);
+  await page.locator("[data-live=gpus] tbody tr", { hasText: "atlas" }).nth(1).locator("button, a").first().tap();
+  await page.waitForSelector("[data-live=gpuCharts] svg");
+  await sleep(500);
+  await shoot(2000);
+  const charts = await topOf(page, GPU_CHARTS);
+  await scroll(0, charts);
   await shoot(2400);
   await event("gpu_cool");
-  await scroll(disks, 0, down);
-  await alarm(page, "OK");
+  await page.locator("#rail [data-view=dashboard]").tap();
+  await alerts(page, 0);
+  await glide(page, 0, 0);
+  await sleep(500);
   await shoot(2200);
   animate(frames, join(MEDIA, "tour-phone.webp"), 720, 2400);
 }
 
+const png = (name) => join(FRAMES, name + ".png");
+async function take(what, name) {
+  await what.screenshot({ path: png(name) });
+  still(png(name), `${name}.webp`);
+}
+/** From the top of one part to the bottom of another, on a page that is long enough to show both. */
+async function between(page, first, last, name, space = 0) {
+  const usual = page.viewportSize();
+  await page.setViewportSize({ width: usual.width, height: 3600 });
+  await sleep(700);
+  const a = await first.boundingBox(), b = await last.boundingBox();
+  const clip = { x: a.x - space, y: a.y - space, width: Math.max(a.width, b.width) + 2 * space, height: b.y + b.height - a.y + 2 * space };
+  await page.screenshot({ path: png(name), clip });
+  await page.setViewportSize(usual);
+  still(png(name), `${name}.webp`);
+}
+const WIDE = { viewport: { width: 1180, height: 1000 }, deviceScaleFactor: 2 };
+
 async function stills(browser) {
-  const wide = await open(browser, { viewport: { width: 1060, height: 1000 }, deviceScaleFactor: 2 });
-  const small = await browser.newPage({ viewport: { width: 390, height: 744 }, deviceScaleFactor: 2, isMobile: true });
-  const png = (name) => join(FRAMES, name + ".png");
+  const wide = await open(browser, WIDE), small = await open(browser, PHONE);
   await event("disk_full");
-  await alarm(wide, "Critical");
-  await sleep(6000);
-  const panel = (page) => page.locator(".panel", { has: page.locator("[data-live=disks]") }).screenshot({ path: png("disks") });
-  await panel(wide);
-  still(png("disks"), "disks.webp");
-  await small.goto(SITE);
-  await small.waitForSelector("[data-live=disks] table");
-  await panel(small);
-  still(png("disks"), "disks-phone.webp");
   await event("gpu_hot");
   await sleep(35_000);
+  await alerts(wide, 2);
+  await take(wide.locator(DISKS), "disks");
+  await take(wide.locator(GPUS), "gpus");
+  await wide.setViewportSize({ width: 1000, height: 1000 });
+  await take(wide.locator(".alert-item").filter({ hasText: "atlas" }).first(), "alert");
+  await wide.setViewportSize(WIDE.viewport);
+
+  await between(small, small.locator(DISKS), small.locator("[data-live=disks] tbody tr").nth(4), "disks-phone");
+  await between(small, small.locator(GPUS), small.locator("[data-live=gpus] tbody tr").nth(4), "gpus-phone");
   await small.reload();
-  await small.waitForSelector("[data-live=disks] table");
-  await sleep(500);
-  await small.screenshot({ path: png("phone") });
-  still(png("phone"), "phone.webp");
+  await small.waitForSelector("#chart1 svg");
+  await small.mouse.move(0, 500);
+  await take(small, "phone");
+  await glide(small, await topOf(small, GPUS), 0);
+  await take(small, "phone-gpus");
+  await small.goto(`${SITE}/?host=atlas`);
+  await small.waitForSelector("[data-live=gpuCharts] svg");
+  await sleep(1000);
+  await between(small, small.locator(GPUS), small.locator(`${GPU_CHARTS} .panel`).first(), "machine-phone");
+  await glide(small, await topOf(small, GPU_CHARTS), 0);
+  await take(small, "phone-machine");
+
+  await wide.goto(`${SITE}/?host=atlas`);
+  await wide.waitForSelector("[data-live=gpuCharts] svg");
+  await wide.click("[data-window='15m']");
+  await wide.setViewportSize({ width: 1180, height: 3600 });
+  await sleep(1500);
+  const chart = await wide.locator("[data-live=gpuCharts] svg").first().boundingBox();
+  await wide.mouse.move(chart.x + chart.width * 0.55, chart.y + chart.height * 0.5);
+  await between(wide, wide.locator(GPUS), wide.locator(GPU_CHARTS), "machine", 14);
+}
+
+async function limits(browser) {
+  const wide = await open(browser, WIDE), small = await open(browser, PHONE);
   await usualLimits(wide);
-  await wide.reload();
-  await wide.click("[data-view=settings]");
-  await wide.waitForSelector("[name='disk_used_pct.for_sec']");
-  const cards = wide.locator(".card-box"), first = await cards.nth(0).boundingBox(), last = await cards.nth(8).boundingBox();
-  const clip = { x: first.x - 8, y: first.y - 8, width: last.x + last.width - first.x + 16, height: last.y + last.height - first.y + 16 };
-  await wide.screenshot({ path: png("limits"), fullPage: true, clip });
-  still(png("limits"), "limits.webp");
+  for (const page of [wide, small]) {
+    await page.goto(`${SITE}/?view=settings`);
+    await page.waitForSelector("[name='disk_used_pct.for_sec']");
+  }
+  const first = (page) => page.locator("h3.part-title").first();
+  await between(wide, first(wide), wide.locator(".rule").nth(10), "limits", 14);
+  await between(small, first(small), small.locator(".rule").nth(2), "limits-phone", 8);
 }
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME });
 try {
-  await { tour, phone, stills }[process.argv[2]](browser);
+  await { tour, phone, stills, limits }[process.argv[2]](browser);
 } finally {
   await browser.close();
   rmSync(FRAMES, { recursive: true });
