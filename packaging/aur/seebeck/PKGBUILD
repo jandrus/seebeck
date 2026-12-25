@@ -1,5 +1,5 @@
 # Maintainer: jandrus <jlandrus@protonmail.com>
-# Before publishing, run `updpkgsums` to replace SKIP with the checksums of the release.
+# Before publishing, scripts/release/aur.sh replaces SKIP with the checksums of the release.
 pkgbase=seebeck
 pkgname=('seebeck-node' 'seebeck-monitor')
 pkgver=0.2.0

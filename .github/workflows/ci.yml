@@ -31,4 +31,4 @@ jobs:
       - run: cargo test --workspace --locked
       - name: License notices match the dependencies
         run: ./scripts/third-party-notices.py --check
-      - run: shellcheck scripts/*.sh packaging/nfpm/*.sh
+      - run: shellcheck scripts/*.sh scripts/release/*.sh packaging/nfpm/*.sh

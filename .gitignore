@@ -9,3 +9,5 @@
 # makepkg build directories only: a bare src/ would ignore all source code
 /packaging/aur/*/pkg/
 /packaging/aur/*/src/
+result
+result-*

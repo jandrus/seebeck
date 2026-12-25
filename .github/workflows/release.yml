@@ -1,9 +1,11 @@
-name: Release & Publish APT Repository
+name: Release
 
 on:
   push:
     tags:
       - "v*"
+  # By hand, this builds and packs everything but publishes nothing.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,17 +16,23 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
   build:
-    needs: checks
+    needs: [checks, version]
     runs-on: ubuntu-24.04
     strategy:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu.2.31
-            deb_arch: amd64
             tar_arch: x86_64
           - target: aarch64-unknown-linux-gnu.2.31
-            deb_arch: arm64
             tar_arch: aarch64
     steps:
       - uses: actions/checkout@v4
@@ -44,43 +52,16 @@ jobs:
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.2 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build glibc 2.31 portable Linux binaries
         run: cargo zigbuild --release --workspace --target ${{ matrix.target }}
-      - name: Package tarballs and .deb files
-        env:
-          VERSION: ${{ github.ref_name }}
-          ARCH: ${{ matrix.deb_arch }}
-          TAR_ARCH: ${{ matrix.tar_arch }}
-        run: |
-          CLEAN_VER="${VERSION#v}"
-          mkdir -p dist
-          BIN_DIR="target/${TAR_ARCH}-unknown-linux-gnu/release"
-
-          tar -czf "dist/seebeck-node-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
-            -C "${BIN_DIR}" seebeck-node \
-            -C "${GITHUB_WORKSPACE}/packaging/config" node.toml \
-            -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-node.service \
-            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-node.conf \
-            -C "${GITHUB_WORKSPACE}" LICENSE NOTICE THIRD-PARTY-NOTICES
-
-          tar -czf "dist/seebeck-monitor-${CLEAN_VER}-${TAR_ARCH}-linux-gnu.tar.gz" \
-            -C "${BIN_DIR}" seebeck \
-            -C "${GITHUB_WORKSPACE}/packaging/config" monitor.toml \
-            -C "${GITHUB_WORKSPACE}/packaging/systemd" seebeck-monitor.service \
-            -C "${GITHUB_WORKSPACE}/packaging/sysusers" seebeck-monitor.conf \
-            -C "${GITHUB_WORKSPACE}/packaging/tmpfiles" seebeck.conf \
-            -C "${GITHUB_WORKSPACE}/skills/seebeck" SKILL.md \
-            -C "${GITHUB_WORKSPACE}" LICENSE NOTICE THIRD-PARTY-NOTICES
-
-          VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck-node" \
-            nfpm package -f packaging/nfpm/seebeck-node.yaml -p deb -t dist/
-          VERSION="${CLEAN_VER}" ARCH="${ARCH}" BIN_PATH="${BIN_DIR}/seebeck" \
-            nfpm package -f packaging/nfpm/seebeck-monitor.yaml -p deb -t dist/
+      - name: Package archives and .deb files
+        run: scripts/release/package.sh ${{ matrix.tar_arch }} dist
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.deb_arch }}
+          name: dist-${{ matrix.tar_arch }}
           path: dist/*
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     env:
       # A step's `if` cannot read secrets, so it tests this instead.
@@ -97,30 +78,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
-      - name: Build signed static APT repository (reprepro)
+      - name: Build the signed APT repository
         if: env.HAS_APT_KEY == 'true'
         env:
           GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
           sudo apt-get update && sudo apt-get install -y reprepro gnupg
           echo "$GPG_KEY" | gpg --batch --import
-          KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
-          mkdir -p apt-repo/conf
-          cat > apt-repo/conf/distributions <<EOF
-          Origin: Seebeck
-          Label: Seebeck
-          Suite: stable
-          Codename: stable
-          Architectures: amd64 arm64
-          Components: main
-          Description: Official Seebeck Debian/Ubuntu APT repository
-          SignWith: ${KEY_ID}
-          EOF
-          for deb in artifacts/*.deb; do
-            reprepro -b apt-repo includedeb stable "$deb"
-          done
-          gpg --armor --export "$KEY_ID" > apt-repo/seebeck-archive-keyring.asc
-          gpg --export "$KEY_ID" > apt-repo/seebeck-archive-keyring.gpg
+          address="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          scripts/release/apt-repository.sh apt-repo "$address" artifacts/*.deb
           cp scripts/install.sh apt-repo/install.sh
       - name: Deploy APT repo to GitHub Pages
         if: env.HAS_APT_KEY == 'true'
