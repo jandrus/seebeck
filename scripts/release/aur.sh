@@ -6,7 +6,7 @@
 # account needs your SSH key. The commits get the name and address this repository uses.
 set -euo pipefail
 usage() { sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
-[ $# -ge 1 ] && [ "${2:-push}" = push ] || usage
+if [ $# -lt 1 ] || [ "${2:-push}" != push ]; then usage; fi
 OUT="$(realpath -m "$1")" PUSH="${2:-}"
 AUR="${SEEBECK_AUR_URL:-ssh://aur@aur.archlinux.org}"
 cd "$(dirname "$0")/../.."
