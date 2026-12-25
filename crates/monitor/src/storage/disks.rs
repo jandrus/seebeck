@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, params};
-use seebeck_protocol::{Filesystem, NodeSnapshot, NvmeDrive};
+use seebeck_protocol::{DeviceKind, Filesystem, NodeSnapshot, NvmeDrive};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +23,15 @@ impl DiskKind {
     }
 }
 
+impl From<DiskKind> for DeviceKind {
+    fn from(kind: DiskKind) -> Self {
+        match kind {
+            DiskKind::Filesystem => Self::Filesystem,
+            DiskKind::Nvme => Self::Nvme,
+        }
+    }
+}
+
 /// A disk that a host has had.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownDisk {
@@ -37,6 +46,16 @@ pub struct KnownDisk {
     pub path_key: Option<String>,
     /// Only a remembered disk can cause alerts, and is missed when it is gone.
     pub remembered: bool,
+}
+
+impl KnownDisk {
+    /// How people know it, such as `/data` or `nvme0 (Samsung SSD 990 PRO)`.
+    pub fn label(&self) -> String {
+        match self.kind {
+            DiskKind::Filesystem => self.name.clone(),
+            DiskKind::Nvme => format!("{} ({})", self.name, self.detail),
+        }
+    }
 }
 
 /// Which looks at the disks a poll has brought for the first time. The same one can be

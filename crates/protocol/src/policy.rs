@@ -164,21 +164,6 @@ impl AlarmPolicy {
         }
     }
 
-    /// This policy with one host's differences applied.
-    pub fn with_override(&self, ov: &AlarmPolicyOverride) -> AlarmPolicy {
-        let mut merged = as_object(self);
-        for (key, value) in as_object(ov) {
-            match (merged.get_mut(&key), value) {
-                (Some(Value::Object(base)), Value::Object(changes)) => base.extend(changes),
-                (_, value) => {
-                    merged.insert(key, value);
-                }
-            }
-        }
-        serde_json::from_value(Value::Object(merged))
-            .expect("an override has the same field types as the policy")
-    }
-
     /// Checks ranges and that each warning level is below its critical level.
     pub fn validate(&self) -> Result<(), String> {
         let mut problems = Vec::new();
@@ -293,97 +278,180 @@ fn as_object<T: Serialize>(value: &T) -> Map<String, Value> {
     }
 }
 
+/// A GPU that should be busy and is not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdleRule {
+    pub enabled: bool,
+    pub below_pct: f64,
+    pub for_sec: u64,
+}
+
+/// How full a file system may get. See [`AlarmPolicy::disk_used_pct`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskSpaceRule {
+    pub used_pct: ThresholdPair,
+    pub free_warn_gib: u64,
+    pub free_crit_gib: u64,
+}
+
+/// What kind of part of a machine can have rules of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Gpu,
+    Filesystem,
+    Nvme,
+}
+
+/// The rules in which one device differs from its machine. Each replaces a whole rule, so
+/// it makes sense by itself. A rule that is absent follows the machine.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-pub struct ThresholdOverride {
+pub struct DeviceRules {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
+    pub gpu_temp: Option<ThresholdPair>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub warn: Option<f64>,
+    pub gpu_hotspot_temp: Option<ThresholdPair>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub crit: Option<f64>,
+    pub gpu_usage_high_pct: Option<ThresholdPair>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_sec: Option<u64>,
+    pub gpu_usage_idle: Option<IdleRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_vram_pct: Option<ThresholdPair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_space: Option<DiskSpaceRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_inodes_pct: Option<ThresholdPair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_not_mounted_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nvme_temp: Option<ThresholdPair>,
 }
 
-macro_rules! policy_override {
-    ($($field:ident: $ty:ty),* $(,)?) => {
-        /// One host's differences from the fleet-wide policy. Anything omitted follows it.
-        #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
-        #[serde(default, deny_unknown_fields)]
-        pub struct AlarmPolicyOverride {
-            $(#[serde(skip_serializing_if = "Option::is_none")]
-            pub $field: Option<$ty>,)*
-        }
-    };
-}
-
-policy_override! {
-    cpu_temp: ThresholdOverride,
-    gpu_temp: ThresholdOverride,
-    gpu_hotspot_temp: ThresholdOverride,
-    cpu_usage_pct: ThresholdOverride,
-    memory_usage_pct: ThresholdOverride,
-    gpu_usage_high_pct: ThresholdOverride,
-    gpu_usage_idle_enabled: bool,
-    gpu_usage_idle_below_pct: f64,
-    gpu_usage_idle_for_sec: u64,
-    gpu_vram_pct: ThresholdOverride,
-    disk_used_pct: ThresholdOverride,
-    disk_free_warn_gib: u64,
-    disk_free_crit_gib: u64,
-    disk_inodes_pct: ThresholdOverride,
-    disk_not_mounted_enabled: bool,
-    nvme_temp: ThresholdOverride,
-    offline_enabled: bool,
-    offline_after_failures: u32,
-    offline_after_sec: u64,
-    sensor_error_enabled: bool,
-    sensor_error_for_sec: u64,
-    hardware_drop_enabled: bool,
-    stale_telemetry_enabled: bool,
-    stale_after_sec: u64,
-    high_latency_ms: u64,
-    clock_skew_enabled: bool,
-    clock_skew_max_sec: u64,
-    hysteresis_c: f64,
-    hysteresis_pct: f64,
-    renotify_interval_min: u32,
-}
-
-impl AlarmPolicyOverride {
-    /// The changes that turn `fleet` into `host`.
-    pub fn difference(fleet: &AlarmPolicy, host: &AlarmPolicy) -> Self {
-        let base = as_object(fleet);
-        let mut changes = Map::new();
-        for (key, value) in as_object(host) {
-            match (base.get(&key), value) {
-                (Some(old), new) if *old == new => {}
-                (Some(Value::Object(old)), Value::Object(new)) => {
-                    let changed: Map<String, Value> = new
-                        .into_iter()
-                        .filter(|(k, v)| old.get(k) != Some(v))
-                        .collect();
-                    changes.insert(key, Value::Object(changed));
+impl DeviceRules {
+    /// Reads rules written by this or another version, and names those that could not be
+    /// understood. The device follows its machine there.
+    pub fn from_stored(raw: &str) -> (Self, Vec<String>) {
+        let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(raw) else {
+            return (Self::default(), vec!["(all rules)".into()]);
+        };
+        let mut readable = Map::new();
+        let mut unreadable = Vec::new();
+        for (key, value) in stored {
+            let one = Map::from_iter([(key.clone(), value.clone())]);
+            match serde_json::from_value::<Self>(Value::Object(one)) {
+                Ok(_) => {
+                    readable.insert(key, value);
                 }
-                (_, new) => {
-                    changes.insert(key, new);
-                }
+                Err(_) => unreadable.push(key),
             }
         }
-        serde_json::from_value(Value::Object(changes))
-            .expect("an override has the same field types as the policy")
+        let rules = serde_json::from_value(Value::Object(readable));
+        (rules.expect("every rule was checked by itself"), unreadable)
     }
 
     pub fn is_empty(&self) -> bool {
-        as_object(self).is_empty()
+        *self == Self::default()
+    }
+
+    /// The policy of the machine with these rules in place of its own.
+    pub fn applied_to(&self, machine: &AlarmPolicy) -> AlarmPolicy {
+        fn replace<T: Clone>(rule: &mut T, own: &Option<T>) {
+            if let Some(own) = own {
+                *rule = own.clone();
+            }
+        }
+        let mut p = machine.clone();
+        replace(&mut p.gpu_temp, &self.gpu_temp);
+        replace(&mut p.gpu_hotspot_temp, &self.gpu_hotspot_temp);
+        replace(&mut p.gpu_usage_high_pct, &self.gpu_usage_high_pct);
+        replace(&mut p.gpu_vram_pct, &self.gpu_vram_pct);
+        replace(&mut p.disk_inodes_pct, &self.disk_inodes_pct);
+        replace(
+            &mut p.disk_not_mounted_enabled,
+            &self.disk_not_mounted_enabled,
+        );
+        replace(&mut p.nvme_temp, &self.nvme_temp);
+        if let Some(idle) = &self.gpu_usage_idle {
+            p.gpu_usage_idle_enabled = idle.enabled;
+            p.gpu_usage_idle_below_pct = idle.below_pct;
+            p.gpu_usage_idle_for_sec = idle.for_sec;
+        }
+        if let Some(space) = &self.disk_space {
+            p.disk_used_pct = space.used_pct.clone();
+            p.disk_free_warn_gib = space.free_warn_gib;
+            p.disk_free_crit_gib = space.free_crit_gib;
+        }
+        p
+    }
+
+    /// Checks the rules like those of a machine, and that they are about this kind of device.
+    pub fn validate(&self, kind: DeviceKind) -> Result<(), String> {
+        for rule in as_object(self).keys() {
+            let about = match rule.split('_').next() {
+                Some("gpu") => DeviceKind::Gpu,
+                Some("disk") => DeviceKind::Filesystem,
+                _ => DeviceKind::Nvme,
+            };
+            if about != kind {
+                return Err(format!("{rule} is not a rule for this kind of device"));
+            }
+        }
+        // The defaults are valid, so whatever is wrong comes from these rules.
+        self.applied_to(&AlarmPolicy::default()).validate()
     }
 }
 
+/// The limits that a new machine starts with. Changing them changes no other machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct HostAlarmOverride {
+#[serde(deny_unknown_fields)]
+pub struct AlarmDefaults {
+    /// Changes with the limits. Send back the one you read: if somebody else has changed
+    /// them since, nothing is stored and the answer is 409.
+    pub revision: String,
+    pub policy: AlarmPolicy,
+}
+
+/// The alert limits of one machine and of its devices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostAlarms {
+    pub node_id: i64,
     pub host: String,
-    pub overrides: AlarmPolicyOverride,
-    /// The fleet-wide policy with these differences applied.
-    pub effective: AlarmPolicy,
+    /// See [`HostAlarmsUpdate::revision`].
+    pub revision: String,
+    pub policy: AlarmPolicy,
+    /// Every device that can have rules of its own, also one that is missing now.
+    pub devices: Vec<DeviceAlarms>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceAlarms {
+    /// As `gpu_id` or `disk` elsewhere.
+    pub id: String,
+    pub kind: DeviceKind,
+    /// As alerts name it, such as `GPU 0 (NVIDIA RTX A5000)` or `/data`.
+    pub name: String,
+    pub own: DeviceRules,
+}
+
+/// New limits for one machine. They replace all it had.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostAlarmsUpdate {
+    /// Changes with the limits. Send back the one you read: if somebody else has changed
+    /// them since, nothing is stored and the answer is 409.
+    pub revision: String,
+    pub policy: AlarmPolicy,
+    /// Devices with rules of their own. One that is not listed follows the machine.
+    #[serde(default)]
+    pub devices: Vec<DeviceUpdate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceUpdate {
+    pub id: String,
+    pub own: DeviceRules,
 }

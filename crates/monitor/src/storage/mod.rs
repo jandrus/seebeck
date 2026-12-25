@@ -2,20 +2,23 @@
 //! other local programs use the socket (see `client.rs`).
 
 pub mod alerts;
+mod differences;
 pub mod disks;
 pub mod email;
 pub mod history;
+pub mod limits;
 pub mod nodes;
 mod schema;
 pub mod users;
+
+pub use schema::CURRENT_VERSION;
 
 use jiff::fmt::temporal::DateTimePrinter;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use seebeck_protocol::{
-    AccessSettings, AlarmPolicy, StoredPolicy, TelegramSettingsUpdate, TelegramSettingsView,
-    redact_secret_hint,
+    AccessSettings, TelegramSettingsUpdate, TelegramSettingsView, redact_secret_hint,
 };
 use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -124,6 +127,14 @@ impl Storage {
         })
     }
 
+    /// Whether opening this file would upgrade it. Something that cannot be read is left to
+    /// [`Storage::open`], which says what is wrong.
+    pub fn needs_upgrade(path: &Path) -> bool {
+        let version = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|conn| schema::version(&conn));
+        version.is_ok_and(|v| (1..schema::CURRENT_VERSION).contains(&v))
+    }
+
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let mut conn = Connection::open_in_memory()?;
@@ -159,6 +170,12 @@ impl Storage {
     }
 
     #[cfg(test)]
+    pub fn count(&self, table: &str) -> u32 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        self.conn().query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[cfg(test)]
     pub fn execute(&self, sql: &str) {
         self.conn().execute_batch(sql).unwrap();
     }
@@ -178,30 +195,6 @@ impl Storage {
 
     pub fn set_access_settings(&self, access: &AccessSettings) -> Result<()> {
         set_kv(&self.conn(), "access", &serde_json::to_string(access)?)
-    }
-
-    /// The fleet-wide policy. `last_valid` supplies any field that cannot be read.
-    pub fn get_alarm_policy(&self, last_valid: &AlarmPolicy) -> Result<StoredPolicy> {
-        load_policy(&self.conn(), last_valid)
-    }
-
-    pub fn set_alarm_policy(&self, policy: &AlarmPolicy) -> Result<()> {
-        policy.validate().map_err(StorageError::Validation)?;
-        self.transaction(|tx| {
-            // A fleet-wide change must not make a host's combined policy invalid.
-            for ov in nodes::list_overrides(tx)? {
-                policy
-                    .with_override(&ov.overrides)
-                    .validate()
-                    .map_err(|e| {
-                        StorageError::Validation(format!(
-                            "this conflicts with the override for host '{}': {e}",
-                            ov.host
-                        ))
-                    })?;
-            }
-            set_kv(tx, "alarms", &serde_json::to_string(policy)?)
-        })
     }
 
     /// Internal-only accessor returning raw Telegram bot token for outbound delivery.
@@ -318,16 +311,6 @@ fn set_kv(conn: &Connection, key: &str, value: &str) -> Result<()> {
         params![key, value],
     )?;
     Ok(())
-}
-
-fn load_policy(conn: &Connection, last_valid: &AlarmPolicy) -> Result<StoredPolicy> {
-    Ok(match get_kv(conn, "alarms")? {
-        Some(raw) => AlarmPolicy::from_stored(&raw, last_valid),
-        None => StoredPolicy {
-            policy: AlarmPolicy::default(),
-            unreadable: Vec::new(),
-        },
-    })
 }
 
 fn telegram_runtime(conn: &Connection) -> Result<TelegramRuntimeConfig> {

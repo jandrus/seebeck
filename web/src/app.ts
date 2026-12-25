@@ -64,6 +64,7 @@ function frame(): Html {
   if (!hasAccess()) return html``;
   return html`<div class="content"><div class="panel"><div class="empty-state">
     Your account may not view the dashboard. An administrator can allow it.
+    ${can("manage_alarms") && html`<br />You can change the alert limits of every machine under <button class="link" data-action="view" data-view="settings">Settings</button>.`}
   </div></div></div>`;
 }
 
@@ -219,6 +220,8 @@ export function refresh(): Promise<void> {
     const sameFrame = drawn.place === place() && (drawn.audience === audience() || sessionLost);
     if (sameFrame) draw();
     else redrawView();
+    // For what lies outside the page, such as an open dialog.
+    document.dispatchEvent(new Event("refreshed"));
     void requireAccount();
   });
   return queue;

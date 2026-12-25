@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use crate::auth::{Permission, has_permission};
 use crate::core::{MonitorCore, problem};
+use crate::limits::HostLimits;
 use crate::rules;
 use crate::storage::StorageError;
 use crate::storage::alerts::FiringAlert;
@@ -73,7 +74,7 @@ struct Fleet {
 
 struct FleetHost {
     node: NodeRuntime,
-    policy: AlarmPolicy,
+    limits: HostLimits,
     status: HostStatus,
     alerts: Vec<AlertEvent>,
 }
@@ -82,29 +83,29 @@ impl MonitorCore {
     fn load_fleet(&self) -> Result<Fleet, StorageError> {
         let now = self.now();
         let nodes = self.storage.list_nodes()?;
-        let (mut policies, _) = self.effective_policies(&nodes)?;
+        let mut limits = self.limits(&nodes)?.0;
         let mut alerts: HashMap<i64, Vec<AlertEvent>> = HashMap::new();
         for FiringAlert { node_id, event, .. } in self.storage.list_firing_alerts(now)? {
             alerts.entry(node_id).or_default().push(event);
         }
         let hosts = nodes
             .into_iter()
-            .map(|node| {
+            .filter_map(|node| {
                 let id = node.config.id;
-                let policy = policies.remove(&id).unwrap_or_default();
+                let limits = limits.remove(&id)?;
                 // Alerts of a host that was just disabled close in the next cycle.
                 let alerts = match node.config.enabled {
                     true => alerts.remove(&id).unwrap_or_default(),
                     false => Vec::new(),
                 };
-                let status =
-                    host_status(&node, &policy, &alerts, self.options.poll_interval_sec, now);
-                FleetHost {
+                let interval = self.options.poll_interval_sec;
+                let status = host_status(&node, limits.machine(), &alerts, interval, now);
+                Some(FleetHost {
                     node,
-                    policy,
+                    limits,
                     status,
                     alerts,
-                }
+                })
             })
             .collect();
         Ok(Fleet { hosts })
@@ -211,16 +212,14 @@ impl MonitorCore {
             if host.is_some_and(|name| name != h.node.config.name) {
                 continue;
             }
-            let Some(snap) = h.node.latest_snapshot else {
-                continue;
-            };
-            for gpu in snap.gpus {
+            for gpu in h.node.latest_snapshot.iter().flat_map(|s| &s.gpus) {
                 if vendor.is_none_or(|v| v == gpu.vendor) {
                     out.push(FleetGpuEntry {
                         host: h.node.config.name.clone(),
                         host_status: h.status,
                         last_seen_at: h.node.last_seen_at,
-                        gpu,
+                        gpu_id: h.node.gpu_id(gpu),
+                        gpu: gpu.clone(),
                     });
                 }
             }
@@ -258,7 +257,7 @@ impl MonitorCore {
         let h = fleet.hosts.swap_remove(index);
         Ok(HostDetail {
             rollup: rollup(&h, scope, now),
-            effective_policy: scope.alarm_policy.then_some(h.policy),
+            alarms: scope.alarm_policy.then(|| h.limits.into_view()),
             snapshot: h.node.latest_snapshot,
             active_alerts: h.alerts,
         })
@@ -565,8 +564,8 @@ impl MonitorCore {
             view.access = Some(self.storage.get_access_settings()?);
         }
         if may(Permission::ManageAlarms) {
-            view.alarms = Some(self.fleet_policy()?.0);
-            view.host_overrides = Some(self.host_overrides()?);
+            view.alarms = Some(self.alarm_defaults()?);
+            view.host_alarms = Some(self.host_alarms()?);
         }
         if may(Permission::ManageTelegram) {
             view.telegram = Some(self.storage.get_telegram_view()?);

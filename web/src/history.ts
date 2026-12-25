@@ -3,25 +3,30 @@ import { api } from "./api";
 import { drawChart, type ChartData } from "./charts";
 import { diskSources, fullness } from "./disks";
 import { byId } from "./dom";
-import type { AlertConditionKind, FleetGpuEntry, HostDisks, HostRollup, ThresholdPair } from "./protocol.gen";
-import { gpuName, policyOf, severity, visibleDisks, visibleGpus, visibleHosts, type LevelKey } from "./readings";
+import { valuesOf } from "./limits";
+import { alertAbout, limitsOf } from "./lookup";
+import { hasLevels, ruleOf, type Rule } from "./policy";
+import type { FleetGpuEntry, HostDisks, HostRollup } from "./protocol.gen";
+import { visibleDisks, visibleGpus, visibleHosts } from "./readings";
 import { retryAfter, since, windowSeconds, type Series } from "./series";
 import { state } from "./state";
 
-const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; alerts: AlertConditionKind[]; limit?: LevelKey }> = {
-  cpu_temp_c: { short: "CPU", of: "host", alerts: ["cpu_temp"], limit: "cpu_temp" },
-  gpu_temp_c: { short: "GPU", of: "gpu", alerts: ["gpu_temp"], limit: "gpu_temp" },
-  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", alerts: ["gpu_hotspot_temp"], limit: "gpu_hotspot_temp" },
-  cpu_pct: { short: "CPU", of: "host", alerts: ["cpu_usage"], limit: "cpu_usage_pct" },
-  mem_pct: { short: "RAM", of: "host", alerts: ["memory_usage"], limit: "memory_usage_pct" },
-  gpu_util_pct: { short: "GPU", of: "gpu", alerts: ["gpu_usage_high", "gpu_usage_idle"] },
-  gpu_vram_pct: { short: "VRAM", of: "gpu", alerts: ["gpu_vram_usage"], limit: "gpu_vram_pct" },
-  gpu_power_watts: { short: "GPU", of: "gpu", alerts: [] },
-  // Without limits: when a disk counts as full depends on its size.
-  disk_used_pct: { short: "disk", of: "disk", alerts: ["disk_space"] },
-  disk_inodes_pct: { short: "inodes", of: "disk", alerts: ["disk_inodes"] },
-  nvme_temp_c: { short: "NVMe", of: "disk", alerts: ["nvme_temp"], limit: "nvme_temp" },
+const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; rules: string[] }> = {
+  cpu_temp_c: { short: "CPU", of: "host", rules: ["cpu_temp"] },
+  gpu_temp_c: { short: "GPU", of: "gpu", rules: ["gpu_temp"] },
+  gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", rules: ["gpu_hotspot_temp"] },
+  cpu_pct: { short: "CPU", of: "host", rules: ["cpu_usage_pct"] },
+  mem_pct: { short: "RAM", of: "host", rules: ["memory_usage_pct"] },
+  gpu_util_pct: { short: "GPU", of: "gpu", rules: ["gpu_usage_high_pct", "gpu_usage_idle"] },
+  gpu_vram_pct: { short: "VRAM", of: "gpu", rules: ["gpu_vram_pct"] },
+  gpu_power_watts: { short: "GPU", of: "gpu", rules: [] },
+  disk_used_pct: { short: "disk", of: "disk", rules: ["disk_space"] },
+  disk_inodes_pct: { short: "inodes", of: "disk", rules: ["disk_inodes_pct"] },
+  nvme_temp_c: { short: "NVMe", of: "disk", rules: ["nvme_temp"] },
 };
+
+/** The rules about what a chart shows. */
+export const rulesOf = (chart: string): Rule[] => CHARTS[chart].metrics.flatMap((metric) => METRICS[metric].rules.map(ruleOf));
 
 export const CHARTS: Record<
   string,
@@ -73,9 +78,8 @@ export function drawSlots(slots: Slot[]): void {
 }
 
 /** Whether there is an alert about what this line shows. */
-function hasAlert({ host, metric, gpuName, disk }: Source): boolean {
-  const device = gpuName ?? (disk === undefined ? undefined : { id: disk });
-  return METRICS[metric].alerts.some((kind) => severity(host, kind, null, device) !== null);
+function hasAlert({ host, metric, gpu, disk }: Source): boolean {
+  return METRICS[metric].rules.some((id) => alertAbout(host, ruleOf(id).kinds, gpu ?? disk));
 }
 
 interface Source {
@@ -83,9 +87,8 @@ interface Source {
   label: string;
   host: string;
   metric: string;
-  gpu?: number;
-  /** As alerts name the GPU. */
-  gpuName?: string;
+  /** Id of a GPU. */
+  gpu?: string;
   /** Id of a file system or drive. */
   disk?: string;
 }
@@ -104,12 +107,11 @@ function sources(
       return gpus
         .filter((g) => g.host === host)
         .map((g) => ({
-          key: `${host}/${metric}/${g.index}`,
+          key: `${host}/${metric}/${g.gpu_id}`,
           label: `${host} ${short} ${g.index}`,
           host,
           metric,
-          gpu: g.index,
-          gpuName: gpuName(g),
+          gpu: g.gpu_id,
         }));
     })
   );
@@ -120,18 +122,27 @@ export function hasSource(chart: string): boolean {
   return sources(CHARTS[chart].metrics, visibleGpus(), visibleDisks(), visibleHosts()).length > 0;
 }
 
-/** The limits that apply to what a chart shows, for accounts that may see them. */
-function limits(metrics: string[]): (ChartData["limits"][number] & { metric: string })[] {
-  const policy = policyOf(state.host);
-  if (!policy) return [];
+/**
+ * The limits to draw, for accounts that may see them. A line has to be true for everything
+ * in the chart, so it is left out as soon as one machine or device has another limit.
+ */
+function limits(metrics: string[], shown: Source[]): (ChartData["limits"][number] & { metric: string })[] {
   return metrics.flatMap((metric) => {
-    const { limit, short } = METRICS[metric];
-    const pair: ThresholdPair | undefined = limit && policy[limit];
-    if (!pair?.enabled) return [];
-    if (metrics.length > 1) return [{ metric, label: `${short} critical`, value: pair.crit }];
+    // When a disk counts as full depends on its size as well.
+    const rule = METRICS[metric].rules.map(ruleOf).find((r) => hasLevels(r) && !r.free);
+    const sources = shown.filter((s) => s.metric === metric);
+    if (!rule || sources.length === 0) return [];
+    const all = sources.map(({ host, gpu, disk }) => {
+      const own = limitsOf(host);
+      const values = own && valuesOf(own, rule, gpu ?? disk);
+      return values?.enabled ? { warn: values.warn as number, crit: values.crit as number } : null;
+    });
+    const [first] = all;
+    if (!first || all.some((l) => l?.warn !== first.warn || l.crit !== first.crit)) return [];
+    if (metrics.length > 1) return [{ metric, label: `${METRICS[metric].short} critical`, value: first.crit }];
     return [
-      { metric, label: "Critical", value: pair.crit },
-      { metric, label: "Warning", value: pair.warn },
+      { metric, label: "Critical", value: first.crit },
+      { metric, label: "Warning", value: first.warn },
     ];
   });
 }
@@ -146,7 +157,7 @@ export async function loadChart(slot: Slot): Promise<void> {
   const all = host === null ? sources(metrics, state.gpus, state.disks, summary.hosts) : wanted;
   const label = (s: Source) => (host === null ? s.label : s.label.slice(host.length + 1));
   const windowSec = windowSeconds(state.window);
-  const what = JSON.stringify([slot.chosen, state.window, wanted.map((s) => s.key), limits(metrics)]);
+  const what = JSON.stringify([slot.chosen, state.window, wanted.map((s) => s.key), limits(metrics, wanted)]);
   const failures = slot.loaded === what ? slot.failures : 0;
   // A new point appears once per bucket, so asking more often shows nothing new.
   const wait = failures > 0 ? retryAfter(failures) : Math.max(10, windowSec / POINTS);
@@ -175,7 +186,7 @@ export async function loadChart(slot: Slot): Promise<void> {
     range,
     format,
     // The limit of something this machine does not measure would only confuse.
-    limits: limits(metrics).filter(({ metric }) => measured.includes(metric)),
+    limits: limits(metrics, wanted).filter(({ metric }) => measured.includes(metric)),
     windowSec,
     end,
     failed,

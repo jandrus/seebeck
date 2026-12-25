@@ -108,19 +108,7 @@ async fn an_unreadable_policy_field_keeps_alarms_running_and_is_reported() {
         )]
     );
     let problems = b.core.problems().unwrap();
-    assert_eq!(problems[0].code, "policy_unreadable");
-}
-
-// SB-10
-#[tokio::test]
-async fn an_unreadable_override_does_not_stop_the_fleet() {
-    let b = healthy().await;
-    b.core.storage.execute(
-        "INSERT INTO node_overrides (node_id, override_json, updated_at) VALUES (1, '{\"nope\":1}', '')",
-    );
-    b.run("rig-01", 10, |_| {}).await;
-    assert_eq!(b.core.problems().unwrap()[0].code, "override_unreadable");
-    assert_eq!(status(&b), FleetStatus::Degraded);
+    assert_eq!(problems[0].code, "defaults_unreadable");
 }
 
 // SB-18

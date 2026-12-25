@@ -49,6 +49,21 @@ pub fn open_storage(db_path: &Path) -> Result<Storage, String> {
     })
 }
 
+/// Opens the database for a command that runs beside the monitor. An upgrade would change the
+/// tables under a monitor of the version before, and its alerts would stop.
+pub fn open_beside_monitor(db_path: &Path) -> Result<Storage, String> {
+    let _lock = match Storage::needs_upgrade(db_path) {
+        true => Some(lock_database(db_path).map_err(|e| {
+            format!(
+                "{e}, and that is an older version. Restart it first, which also upgrades the \
+                 database: sudo systemctl restart seebeck-monitor"
+            )
+        })?),
+        false => None,
+    };
+    open_storage(db_path)
+}
+
 fn is_access_problem(e: &StorageError) -> bool {
     use rusqlite::ErrorCode::{CannotOpen, PermissionDenied, ReadOnly};
     match e {
@@ -151,7 +166,7 @@ pub async fn run(cfg: &MonitorConfig) -> Result<(), String> {
 }
 
 /// Two monitors on one database would both send every notification.
-fn lock_database(db_path: &Path) -> Result<File, String> {
+pub fn lock_database(db_path: &Path) -> Result<File, String> {
     let mut path = db_path.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);

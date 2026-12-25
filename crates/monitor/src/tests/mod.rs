@@ -10,6 +10,7 @@ mod disks;
 mod email;
 mod fleet;
 mod interfaces;
+mod limits;
 mod local;
 mod setup;
 mod storage;
@@ -29,7 +30,7 @@ use crate::notify::SendError;
 use crate::poller::{FetchResult, NodeFetcher};
 use crate::storage::alerts::Channel;
 use crate::storage::email::EmailRuntimeConfig;
-use crate::storage::{Retention, Storage, TelegramRuntimeConfig};
+use crate::storage::{Retention, Storage, StorageError, TelegramRuntimeConfig};
 use crate::telegram::{Inbox, Incoming, Notifier};
 
 pub const TOKEN: &str = "999999:SUPER_SECRET_TOKEN_9876";
@@ -233,10 +234,41 @@ impl Bench {
         self.core.update_email(&update).unwrap();
     }
 
-    pub fn policy(&self, change: impl FnOnce(&mut AlarmPolicy)) {
-        let mut p = self.core.fleet_policy().unwrap().0;
-        change(&mut p);
-        self.core.update_alarm_policy(&p).unwrap();
+    /// Changes the defaults and the limits of every machine on the bench.
+    pub fn policy(&self, change: impl Fn(&mut AlarmPolicy)) {
+        let mut defaults = self.core.alarm_defaults().unwrap();
+        change(&mut defaults.policy);
+        self.core.update_alarm_defaults(&defaults).unwrap();
+        for host in self.core.host_names().unwrap() {
+            self.limit(&host, |u| change(&mut u.policy)).unwrap();
+        }
+    }
+
+    pub fn limits(&self, host: &str) -> HostAlarms {
+        let all = self.core.host_alarms().unwrap();
+        all.into_iter().find(|h| h.host == host).unwrap()
+    }
+
+    /// Changes the limits of one machine and its devices.
+    pub fn limit(
+        &self,
+        host: &str,
+        change: impl FnOnce(&mut HostAlarmsUpdate),
+    ) -> Result<HostAlarms, StorageError> {
+        let now = self.limits(host);
+        let devices = now.devices.into_iter().filter(|d| !d.own.is_empty());
+        let mut update = HostAlarmsUpdate {
+            revision: now.revision,
+            policy: now.policy,
+            devices: devices
+                .map(|d| DeviceUpdate {
+                    id: d.id,
+                    own: d.own,
+                })
+                .collect(),
+        };
+        change(&mut update);
+        self.core.update_host_alarms(now.node_id, &update)
     }
 
     pub fn add(&self, host: &str) -> i64 {

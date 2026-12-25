@@ -8,6 +8,7 @@ import { byId, errorText, forget, toast, undoable } from "./dom";
 import { isEdited } from "./forms";
 import { hurry } from "./history";
 import { openAddHost, probe } from "./hosts";
+import { openAllLimits, openLimits, openLoadDefaults } from "./limit-dialog";
 import { state, type ViewId } from "./state";
 import type { Action } from "./view";
 
@@ -33,6 +34,9 @@ const actions: Record<string, Action> = {
   addHost: openAddHost,
   probe,
   host: (el) => openHost((el instanceof HTMLSelectElement ? el.value : el.dataset.host) || null),
+  limit: openLimits,
+  allLimits: openAllLimits,
+  loadDefaults: openLoadDefaults,
   openAlerts: () => showView("alerts"),
   mute: async (el) => {
     const host = el.dataset.host!;

@@ -2,19 +2,12 @@ import { api } from "../api";
 import { redrawView, refresh } from "../app";
 import { confirmDialog, field, isChecked, mayLeave, openDialog } from "../dialog";
 import { byId, flag, html, toast, type Html } from "../dom";
-import { count, statusPill } from "../format";
+import { statusPill } from "../format";
 import { addHost, hostFields } from "../hosts";
-import {
-  changedFields,
-  editOverride,
-  editPolicy,
-  GROUPS,
-  LEVEL_RULES,
-  OTHER_RULES,
-  policyDifferences,
-  readPolicy,
-} from "../policy";
-import type { AlarmPolicy, EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
+import type { EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
+import { defaultsLine, limitsTable } from "../limit-views";
+import { machineIn } from "../limits";
+import { limitsAt } from "../lookup";
 import { hostLink } from "../readings";
 import { can, state } from "../state";
 import type { View } from "../view";
@@ -29,103 +22,31 @@ const TABS: { id: SettingsTab; label: string; permission: Parameters<typeof can>
 ];
 
 let tab: SettingsTab = "alarms";
-/** The host whose alarms are being edited, or null for the whole fleet. */
-let alarmHost: string | null = null;
-/** The limits as the form on the page showed them, to tell what was edited. */
-let shownPolicy: AlarmPolicy | null = null;
+/** The machine whose limits are shown, or null for the defaults of new machines. */
+let limitsOf: number | null = null;
 
-// ---- Alarms --------------------------------------------------------------
+// ---- Alert limits --------------------------------------------------------
 
-function alarmsForm(): Html {
-  const fleet = state.settings.alarms;
-  if (!fleet) return html`<div class="empty-state">Loading…</div>`;
-  const override = state.settings.host_overrides?.find((o) => o.host === alarmHost);
-  const policy = override?.effective ?? fleet;
-  shownPolicy = policy;
-  const changed = new Set(override ? changedFields(override.overrides) : []);
-  const customised = new Set(state.settings.host_overrides?.map((o) => o.host));
-  // An account that may not view the dashboard still needs the names it may edit.
-  const hosts =
-    state.summary?.hosts.map((h) => h.host) ?? state.settings.nodes?.map((n) => n.name) ?? [...customised];
-
-  const input = (name: string, label: string, value: number, decimals: boolean) => html`
-    <div class="field grow ${changed.has(name) && "changed"}">
-      <label for="f-${name}">${label}</label>
-      <input type="number" id="f-${name}" name="${name}" value="${value}" step="${decimals ? "any" : "1"}" min="0" required />
-    </div>`;
-  const toggle = (name: string, title: string, on: boolean) => html`
-    <label class="check-label ${changed.has(name) && "changed"}"><input type="checkbox" name="${name}" aria-label="On: ${title}"${flag("checked", on)} /> On</label>`;
-
-  return html`<form class="form-section" data-form="alarms" data-unsaved="Alert limits">
-    <div class="inline-row">
-      <div class="field"><label for="alarmHost">Limits for</label>
-        <select id="alarmHost" data-change="alarmHost">
-          <option value="">All hosts</option>
-          ${hosts.map((host) => html`<option value="${host}"${flag("selected", host === alarmHost)}>${host}${customised.has(host) && " (own limits)"}</option>`)}
+function limitsTab(): Html {
+  const machines = state.settings.host_alarms ?? [];
+  const limits = limitsAt(limitsOf) ?? limitsAt(null);
+  if (!limits) return html`<div class="empty-state">Loading…</div>`;
+  const host = machineIn(limits)?.host ?? null;
+  const have = machines.length === 1 ? "The machine you have keeps its own limits" : `The ${machines.length} machines you have keep their own limits`;
+  return html`<div class="form-section"><div class="inline-row">
+      <div class="field"><label for="limitsOf">Limits of</label>
+        <select id="limitsOf" data-key="limitsOf" data-change="limitsOf">
+          <option value="">New machines (defaults)</option>
+          ${machines.length > 0 && html`<optgroup label="Machines you have">${machines.map(
+            (m) => html`<option value="${m.node_id}"${flag("selected", m.host === host)}>${m.host}</option>`
+          )}</optgroup>`}
         </select></div>
-      <p class="panel-sub grow">${
-        alarmHost === null
-          ? "These limits apply to every host, except where a host has its own."
-          : "Only the values you change here are kept for this host, marked with a dot. The rest follow the limits for all hosts."
-      }</p>
-      ${override && html`<button type="button" class="btn" data-action="followFleet">Remove own limits</button>`}
-    </div>
-    ${(Object.keys(GROUPS) as (keyof typeof GROUPS)[]).map((group) => html`
-      <h3 class="part-title">${GROUPS[group]}</h3>
-      <div class="form-grid">
-        ${LEVEL_RULES.filter((r) => r.group === group).map(({ key, title, unit, note, fields = [] }) => {
-          const pair = policy[key];
-          return html`<div class="card-box rule">
-            <h4><span>${title}</span>${toggle(`${key}.enabled`, title, pair.enabled)}</h4>
-            <div class="inline-row">
-              ${input(`${key}.warn`, `Warning (${unit})`, pair.warn, true)}
-              ${input(`${key}.crit`, `Critical (${unit})`, pair.crit, true)}
-              ${input(`${key}.for_sec`, "For (s)", pair.for_sec, false)}
-            </div>
-            ${note && html`<p class="panel-sub">${note}</p>`}
-            ${fields.length > 0 && html`<div class="inline-row">
-              ${fields.map((f) => input(f.key, f.label, policy[f.key], !!f.decimals))}
-            </div>`}
-          </div>`;
-        })}
-        ${OTHER_RULES.filter((r) => r.group === group).map(
-          ({ title, enabled, note, fields }) => html`<div class="card-box rule">
-            <h4><span>${title}</span>${enabled && toggle(enabled, title, policy[enabled])}</h4>
-            ${note && html`<p class="panel-sub">${note}</p>`}
-            ${fields.length > 0 && html`<div class="inline-row">
-              ${fields.map(({ key, label, decimals }) => input(key, label, policy[key], !!decimals))}
-            </div>`}
-          </div>`
-        )}
-      </div>`)}
-    <div class="save-bar">
-      <button class="btn primary" type="submit">${alarmHost === null ? "Save limits" : `Save limits for ${alarmHost}`}</button>
-      <button class="btn unsaved" type="reset">Discard</button>
-      <span class="unsaved c-amber">Unsaved changes</span>
-    </div>
-  </form>`;
-}
-
-async function saveAlarms(form: HTMLFormElement): Promise<void> {
-  if (!shownPolicy) return;
-  // Somebody else may have changed other limits since this form was drawn, so only
-  // what was edited here is applied to the limits as they are now.
-  const edits = policyDifferences(shownPolicy, readPolicy(form));
-  const { alarms: fleet, host_overrides } = await api.settings();
-  if (!fleet) throw new Error("You may no longer change the alert limits");
-  if (alarmHost === null) {
-    await api.saveAlarms(editPolicy(fleet, edits));
-    toast("Limits saved");
-  } else {
-    const own = host_overrides?.find((o) => o.host === alarmHost)?.overrides ?? {};
-    const overrides = editOverride(own, fleet, edits);
-    const n = changedFields(overrides).length;
-    if (n === 0) await api.deleteHostAlarms(alarmHost);
-    else await api.saveHostAlarms(alarmHost, overrides);
-    toast(n === 0 ? `${alarmHost} follows the limits for all hosts` : `${alarmHost} has ${count(n, "own limit")}`);
-  }
-  await refresh();
-  redrawView();
+      <p class="panel-sub grow">${host === null
+        ? html`Every machine that you add gets a copy of these. ${machines.length > 0 && `${have}${state.summary ? ", which are on the page of each machine as well" : ""}.`}`
+        : html`Only for ${host} and its devices. ${state.summary && html`They are beside its readings on ${hostLink(host, "limits")} as well.`}`}</p>
+    </div></div>
+    <div class="table-wrap">${limitsTable(limits, false)}</div>
+    ${host !== null && html`<div class="panel-foot">${defaultsLine(limits)}</div>`}`;
 }
 
 /** Telegram and email store one address together. */
@@ -354,7 +275,7 @@ export const settings: View = {
         ${state.auth?.user ? "Your account may not change any settings. An administrator can allow it." : "Sign in to change settings."}
       </div></div></div>`;
     }
-    const body = { alarms: alarmsForm, telegram: telegramForm, email: emailForm, nodes: nodesTab }[current];
+    const body = { alarms: () => html`<div data-live="limits"></div>`, telegram: telegramForm, email: emailForm, nodes: nodesTab }[current];
     return html`<div class="content"><section class="panel">
       <div class="tabs">
         ${allowedTabs().map((t) => html`<button class="tab-btn ${t.id === current && "active"}" data-action="tab" data-tab="${t.id}">${t.label}</button>`)}
@@ -362,7 +283,7 @@ export const settings: View = {
       ${body()}
     </section></div>`;
   },
-  live: { nodes: nodeTable },
+  live: { nodes: nodeTable, limits: limitsTab },
   actions: {
     tab: async (el) => {
       if (!(await mayLeave())) return;
@@ -370,20 +291,9 @@ export const settings: View = {
       await refresh();
       redrawView();
     },
-    alarmHost: async (el) => {
-      const select = el as HTMLSelectElement;
-      const chosen = select.value || null;
-      if (await mayLeave()) {
-        alarmHost = chosen;
-        redrawView();
-      } else select.value = alarmHost ?? "";
-    },
-    followFleet: async () => {
-      if (alarmHost === null || !(await mayLeave())) return;
-      await api.deleteHostAlarms(alarmHost);
-      toast(`${alarmHost} follows the limits for all hosts`);
-      await refresh();
-      redrawView();
+    limitsOf: (el) => {
+      limitsOf = Number((el as HTMLSelectElement).value) || null;
+      return refresh();
     },
     testTelegram: async (el) => {
       const form = el.closest("form")!;
@@ -436,7 +346,6 @@ export const settings: View = {
     },
   },
   forms: {
-    alarms: saveAlarms,
     telegram: async (form) => {
       await saveTelegram(form);
       toast("Telegram settings saved");

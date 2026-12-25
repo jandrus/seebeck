@@ -57,10 +57,10 @@ export const api = {
     metric: string,
     window: string,
     points: number,
-    of: { gpu?: number; disk?: string } = {}
+    of: { gpu?: string; disk?: string } = {}
   ) => {
     const query = new URLSearchParams({ metric, window, points: String(points) });
-    if (of.gpu !== undefined) query.set("gpu_index", String(of.gpu));
+    if (of.gpu !== undefined) query.set("gpu_id", of.gpu);
     if (of.disk !== undefined) query.set("disk", of.disk);
     return get<wire.MetricHistoryResponse>(`hosts/${enc(host)}/history?${query}`);
   },
@@ -70,10 +70,9 @@ export const api = {
   deleteSilence: (id: number) => del(`silences/${id}`),
 
   settings: () => get<wire.MonitorSettingsView>("settings"),
-  saveAlarms: (policy: wire.AlarmPolicy) => put<wire.AlarmPolicy>("settings/alarms", policy),
-  saveHostAlarms: (host: string, req: wire.AlarmPolicyOverride) =>
-    put<void>(`settings/hosts/${enc(host)}/alarms`, req),
-  deleteHostAlarms: (host: string) => del(`settings/hosts/${enc(host)}/alarms`),
+  /** The limits that new machines start with. */
+  saveDefaultAlarms: (req: wire.AlarmDefaults) => put<wire.AlarmDefaults>("settings/alarms", req),
+  saveHostAlarms: (id: number, req: wire.HostAlarmsUpdate) => put<wire.HostAlarms>(`nodes/${id}/alarms`, req),
   saveTelegram: (req: wire.TelegramSettingsUpdate) =>
     put<wire.TelegramSettingsView>("settings/telegram", req),
   saveEmail: (req: wire.EmailSettingsUpdate) => put<wire.EmailSettingsView>("settings/email", req),

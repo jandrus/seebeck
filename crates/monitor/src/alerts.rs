@@ -5,10 +5,11 @@
 
 use jiff::Timestamp;
 use rusqlite::Transaction;
-use seebeck_protocol::{AlarmPolicy, AlertEvent, AlertResolution, AlertSeverity};
+use seebeck_protocol::{AlertConditionKind, AlertEvent, AlertResolution, AlertSeverity};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use crate::limits::HostLimits;
 use crate::rules::{self, Check, Finding, HostContext, PollOutcome};
 use crate::storage::alerts::{
     self as store, ActiveSilence, AlertDetails, Announcements, Channel, FiringAlert,
@@ -29,7 +30,8 @@ pub enum AlertTransition {
 /// Everything one evaluation needs besides the stored incidents.
 pub struct Cycle<'a> {
     pub nodes: &'a [NodeRuntime],
-    pub policies: &'a HashMap<i64, AlarmPolicy>,
+    /// A machine without an entry was deleted in the meantime.
+    pub limits: &'a HashMap<i64, HostLimits>,
     /// What each poll brought. Disks have a time of their own.
     pub outcomes: &'a HashMap<i64, (PollOutcome, NewScans)>,
     /// Default poll interval, for nodes without their own.
@@ -57,8 +59,10 @@ pub struct CycleResult {
 }
 
 /// How long a condition has held, from fresh readings only.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Timer {
+    kind: AlertConditionKind,
+    device_id: Option<String>,
     warn_since: Option<Timestamp>,
     crit_since: Option<Timestamp>,
     last_checked: Timestamp,
@@ -94,6 +98,9 @@ fn run(
     let mut result = CycleResult::default();
     let mut live_timers: HashSet<String> = HashSet::new();
     for node in cycle.nodes {
+        let Some(limits) = cycle.limits.get(&node.config.id) else {
+            continue;
+        };
         let incidents = open.remove(&node.config.id).unwrap_or_default();
         let before = (result.transitions.len(), result.queued);
         tx.execute_batch("SAVEPOINT one_host")?;
@@ -102,7 +109,7 @@ fn run(
             cycle,
             silences: &silences,
             node,
-            policy: &cycle.policies[&node.config.id],
+            limits,
             timers,
             live_timers: &mut live_timers,
             result: &mut result,
@@ -128,7 +135,7 @@ struct HostRun<'a> {
     cycle: &'a Cycle<'a>,
     silences: &'a [ActiveSilence],
     node: &'a NodeRuntime,
-    policy: &'a AlarmPolicy,
+    limits: &'a HostLimits,
     timers: &'a mut HashMap<String, Timer>,
     live_timers: &'a mut HashSet<String>,
     result: &'a mut CycleResult,
@@ -152,7 +159,7 @@ impl HostRun<'_> {
             .unwrap_or((PollOutcome::NotPolled, NewScans::default()));
         let ctx = HostContext {
             node: self.node,
-            policy: self.policy,
+            limits: self.limits,
             outcome,
             new_scans,
             poll_interval_sec: self.node.poll_interval_sec(self.cycle.poll_interval_sec),
@@ -161,16 +168,20 @@ impl HostRun<'_> {
         let findings = rules::evaluate(&ctx);
 
         let prefix = format!("{id}:");
-        // Conditions not checked now keep their timers for as long as the host exists. A
-        // sensor error that would have been listed again, and was not, is over.
+        // Conditions not checked now keep their timers for as long as the host exists and
+        // the rule is on. A sensor error that would have been listed again, and was not, is
+        // over.
+        let lasting = |fingerprint: &str, timer: &Timer| {
+            fingerprint
+                .strip_prefix(&prefix)
+                .is_some_and(|key| !rules::error_was_checked(&ctx, key))
+                && rules::is_enabled(timer.kind, self.limits.of(timer.device_id.as_deref()))
+        };
         let known: Vec<String> = self
             .timers
-            .keys()
-            .filter(|k| {
-                k.strip_prefix(&prefix)
-                    .is_some_and(|key| !rules::error_was_checked(&ctx, key))
-            })
-            .cloned()
+            .iter()
+            .filter(|(fingerprint, timer)| lasting(fingerprint, timer))
+            .map(|(fingerprint, _)| fingerprint.clone())
             .collect();
         self.live_timers.extend(known);
 
@@ -206,13 +217,19 @@ impl HostRun<'_> {
     ) -> Result<()> {
         let now = self.cycle.now;
         let current = incident.as_ref().map(|a| a.event.severity);
-        let (warn_met, crit_met) = levels_met(&finding.check, current);
+        let before = incident.as_ref().and_then(|a| a.event.threshold);
+        let (warn_met, crit_met) = levels_met(&finding.check, current, before);
 
-        let timer = self.timers.entry(fingerprint.clone()).or_insert(Timer {
-            warn_since: None,
-            crit_since: None,
-            last_checked: now,
-        });
+        let timer = self
+            .timers
+            .entry(fingerprint.clone())
+            .or_insert_with(|| Timer {
+                kind: finding.kind,
+                device_id: finding.device_id.clone(),
+                warn_since: None,
+                crit_since: None,
+                last_checked: now,
+            });
         // Two hot readings with a long silence between them do not show that it was
         // hot throughout. A negative gap means the monitor's clock was set back.
         if !(0..=longest_gap).contains(&(now - timer.last_checked).as_secs()) {
@@ -292,7 +309,8 @@ impl HostRun<'_> {
         alert: FiringAlert,
         ctx: &HostContext<'_>,
     ) -> Result<()> {
-        if !rules::is_enabled(alert.event.kind, self.policy) {
+        let limits = self.limits.of(alert.event.device_id.as_deref());
+        if !rules::is_enabled(alert.event.kind, limits) {
             return self.close(alert, AlertResolution::RuleDisabled);
         }
         if rules::error_was_checked(ctx, key) {
@@ -317,7 +335,7 @@ impl HostRun<'_> {
 
         let age = (self.cycle.now - alert.event.last_seen_at).as_secs();
         let no_data = age > rules::longest_gap_sec(ctx, key) as i64
-            || rules::is_offline(self.node, self.policy, self.cycle.now);
+            || rules::is_offline(self.node, self.limits.machine(), self.cycle.now);
         let silenced = self.is_silenced(alert.event.kind);
         store::set_flags(self.tx, alert.event.id, no_data, silenced)?;
         let event = store::event_by_id(self.tx, alert.event.id)?;
@@ -351,7 +369,7 @@ impl HostRun<'_> {
                 None => NotificationKind::Fired,
                 Some(known) if event.severity > known.severity => NotificationKind::Escalated,
                 Some(known) => {
-                    let every = i64::from(self.policy.renotify_interval_min);
+                    let every = i64::from(self.limits.machine().renotify_interval_min);
                     let due = (self.cycle.now - known.at).as_mins() >= every;
                     // Reminders must not pile up while delivery is failing.
                     if every == 0 || !due || store::has_undelivered(self.tx, channel, event.id)? {
@@ -376,7 +394,7 @@ impl HostRun<'_> {
         Ok(())
     }
 
-    fn is_silenced(&self, kind: seebeck_protocol::AlertConditionKind) -> bool {
+    fn is_silenced(&self, kind: AlertConditionKind) -> bool {
         self.silences
             .iter()
             .any(|s| s.covers(self.node.config.id, kind))
@@ -384,8 +402,9 @@ impl HostRun<'_> {
 }
 
 /// Which levels the reading is at. The margin applies only to a level the incident
-/// has already reached, so it can hold an alert but never raise one.
-fn levels_met(check: &Check, current: Option<AlertSeverity>) -> (bool, bool) {
+/// has already reached, so it can hold an alert but never raise one. `before` is the limit
+/// that the incident was last compared with.
+fn levels_met(check: &Check, current: Option<AlertSeverity>, before: Option<f64>) -> (bool, bool) {
     match check {
         Check::Level {
             value,
@@ -395,8 +414,17 @@ fn levels_met(check: &Check, current: Option<AlertSeverity>) -> (bool, bool) {
             crit_margin,
             ..
         } => {
-            let slack = |reached: bool, margin: &f64| if reached { *margin } else { 0.0 };
             let critical = current == Some(AlertSeverity::Critical);
+            // Somebody raised the limit. An alert must not go on because of the old one.
+            let (limit, margin) = match critical {
+                true => (crit, crit_margin),
+                false => (warn, warn_margin),
+            };
+            let raised = before.is_some_and(|before| limit - before > *margin);
+            let slack = |reached: bool, margin: &f64| match reached && !raised {
+                true => *margin,
+                false => 0.0,
+            };
             (
                 *value >= warn - slack(current.is_some(), warn_margin),
                 *value >= crit - slack(critical, crit_margin),

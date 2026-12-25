@@ -9,6 +9,7 @@ mod delivery;
 mod email;
 mod fleet;
 mod http;
+mod limits;
 mod mcp;
 mod net;
 mod notify;

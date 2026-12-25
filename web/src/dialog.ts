@@ -82,6 +82,12 @@ export function unsavedForm(): HTMLFormElement | undefined {
 
 /** Asks before unsaved changes are lost. False means: stay where you are. */
 export async function mayLeave(): Promise<boolean> {
+  const limits = document.querySelector(".limits-dialog[open]");
+  if (limits) {
+    // It closes, or asks by itself if something in it is not saved.
+    limits.dispatchEvent(new Event("cancel", { cancelable: true }));
+    return false;
+  }
   const form = unsavedForm();
   if (!form) return true;
   if (document.querySelector("dialog[open]")) return false;
