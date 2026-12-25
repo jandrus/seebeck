@@ -82,7 +82,21 @@ Seebeck sends email through a mailbox you already have. Open **Settings → Emai
 
 ## Limits
 
-Change them under **Settings → Alert limits**, for all machines or for a single one.
+Every machine has its own limits. Click a machine on the dashboard, and then:
+
+- **A card** at the top, such as **CPU temperature**, shows the limits of that reading. Click it to change them. The limits beside the charts and in the tables work the same way.
+- **Alert limits**, the blue button at the top right, lists all limits of that machine.
+- **Change this limit** beside an alert opens the limit that caused it.
+
+While you type, the window shows the reading of this moment and what will happen, such as "Saving this ends the alert". Nothing changes before you save.
+
+**A single GPU, disk or NVMe drive can differ from its machine.** Choose **Give own limits** beside it, for a card that always runs hot, for example. It then no longer follows the machine in that rule. You can also switch the rule off for this device only. **Follow** undoes this. A device keeps its limits while it is missing.
+
+**Several machines at once.** Open **Same change on other machines** in that window and tick them. You see the old and the new limits of each before you save. They get this one rule, and their devices with own limits keep those.
+
+**Defaults for new machines** are under **Settings → Alert limits**. A machine gets a copy of them when you add it. Changing the defaults later does not change the machines you have, unless you tick them in the same window. **Load the defaults…** gives a machine the current defaults again.
+
+These are the defaults that Seebeck comes with:
 
 | Condition | Warning | Critical | Must last | At first |
 |---|---|---|---|---|
@@ -118,12 +132,13 @@ If you removed a GPU or a disk on purpose, choose **Accept hardware** for that m
 - **USB sticks** and disks that were mounted read-only from the start are shown, but they do not raise alerts.
 - **The critical temperature of the NVMe drive itself** stands next to its reading, for comparison. Only your limits decide.
 - Disks are read every 30 seconds, so an alert can come up to a minute later than its time in the table.
+- **Which disk or GPU it is.** Own limits belong to the device, not to its number or path: a disk is known by the UUID of its file system, a drive by its serial number, and a GPU by its UUID or, without one, by its slot. If you put another card without a UUID into the same slot, or replace a drive that reports no serial number of its own, the new one gets the limits of the old one. A GPU with neither a UUID nor a slot cannot have limits of its own.
 - Network drives are never watched. [Which disks count](../README.md#how-it-works) is in the README, under "Which values are read".
 
 ## When an alert starts and ends
 
 - **Start:** the reading must stay above the limit for the time in the table. Warning and critical are timed separately.
 - **Worse:** a warning that becomes critical sends a new message at once.
-- **Reminder:** while an alert is open, you get a reminder every 60 minutes. You can change the time or switch it off.
+- **Reminder:** while an alert is open, you get a reminder every 60 minutes. You can change the time or switch it off for each machine.
 - **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. For a disk whose limit is close to 100 %, less is enough. Missing data never ends an alert.
 - **Mute:** the button beside an alert mutes everything about that machine for one hour. On the **Alerts** page you can also mute one machine or all of them, for one condition or every condition, for a number of minutes. Muted alerts are recorded but not sent. The command line and the HTTP API call this a silence.
