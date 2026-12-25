@@ -32,6 +32,13 @@ Then [set up and start](#set-up-and-start) both.
 
 `seebeck-node` and `seebeck-monitor`, without `-bin`, build the same programs from the source code. That takes a few minutes and needs Rust, Node.js and 4 GB of memory.
 
+**Changing from one to the other:** pacman then puts your settings aside, and the node answers everyone again after its next start. Take them back right away, the same for `monitor`:
+
+```bash
+sudo mv /etc/seebeck/node.toml.pacsave /etc/seebeck/node.toml
+sudo systemctl restart seebeck-node
+```
+
 **Copying a package you built to other machines:** `makepkg` uses the compiler settings of your system. On CachyOS these say `target-cpu=native`, so the package may run only on processors like yours. On another machine the programs then stop with `status=4/ILL`. Use the `-bin` packages there, or set `RUSTFLAGS=""` in `/etc/makepkg.conf.d/rust.conf` and replace `-march=native` with `-march=x86-64` in `/etc/makepkg.conf`.
 
 ## Debian and Ubuntu
