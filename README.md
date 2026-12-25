@@ -279,6 +279,18 @@ If your hardware is in a row that says "not yet", `seebeck-node doctor` shows wh
 
 Where two different metals meet, a difference in temperature produces a small voltage. This is the **Seebeck effect**, and thermocouples use it to measure heat. The logo shows such a joint, in copper and petrol.
 
+## Credits
+
+[jandrus](https://github.com/jandrus) decides what Seebeck does and tests it on real machines. The code, texts and pictures were made with three AI models:
+
+| Model | What it did |
+|---|---|
+| **Gemini** (Google) | wrote the first version, and helped design the disk monitoring, the Telegram messages and the web pages |
+| **Codex** (OpenAI) | drew the logo, wrote the platform roadmap, found three serious errors in the first version, and helped design this page, the disk monitoring, the Telegram messages and the web pages |
+| **Claude** (Anthropic) | reviewed the first version, and wrote most of the code and texts since then |
+
+Each commit names the models whose work is in it.
+
 ## License
 
 Seebeck is free software under the [GNU Affero General Public License, version 3](LICENSE). [NOTICE](NOTICE) adds permission to combine it with NVIDIA's management library. [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) lists the components built into it, with their licenses.
