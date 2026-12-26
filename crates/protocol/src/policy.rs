@@ -41,6 +41,7 @@ pub struct AlarmPolicy {
     pub gpu_temp: ThresholdPair,
     pub gpu_hotspot_temp: ThresholdPair,
     pub cpu_usage_pct: ThresholdPair,
+    pub cpu_usage_idle: IdleRule,
     pub memory_usage_pct: ThresholdPair,
     pub gpu_usage_high_pct: ThresholdPair,
     pub gpu_usage_idle_enabled: bool,
@@ -80,6 +81,11 @@ impl Default for AlarmPolicy {
             gpu_temp: ThresholdPair::on(80.0, 85.0, 120),
             gpu_hotspot_temp: ThresholdPair::on(95.0, 105.0, 120),
             cpu_usage_pct: ThresholdPair::on(90.0, 98.0, 300),
+            cpu_usage_idle: IdleRule {
+                enabled: false,
+                below_pct: 5.0,
+                for_sec: 1800,
+            },
             memory_usage_pct: ThresholdPair::on(85.0, 95.0, 120),
             gpu_usage_high_pct: ThresholdPair::on(95.0, 99.0, 600).off(),
             gpu_usage_idle_enabled: false,
@@ -196,6 +202,9 @@ impl AlarmPolicy {
             );
         }
         let p = &mut problems;
+        let cpu = &self.cpu_usage_idle;
+        check(p, "cpu_usage_idle.below_pct", cpu.below_pct, PCT_RANGE);
+        check(p, "cpu_usage_idle.for_sec", cpu.for_sec, IDLE_SEC_RANGE);
         check(
             p,
             "gpu_usage_idle_below_pct",
@@ -206,7 +215,7 @@ impl AlarmPolicy {
             p,
             "gpu_usage_idle_for_sec",
             self.gpu_usage_idle_for_sec,
-            (0, 7 * DAY_SEC),
+            IDLE_SEC_RANGE,
         );
         check(
             p,
@@ -257,6 +266,7 @@ const TEMP_RANGE: (f64, f64) = (0.0, 150.0);
 const PCT_RANGE: (f64, f64) = (0.0, 100.0);
 /// Leaves room on both sides, so that an alert can always begin and end.
 const DISK_PCT_RANGE: (f64, f64) = (1.0, 99.0);
+const IDLE_SEC_RANGE: (u64, u64) = (0, 7 * DAY_SEC);
 /// One PiB.
 const MAX_GIB: u64 = 1 << 20;
 
@@ -278,7 +288,7 @@ fn as_object<T: Serialize>(value: &T) -> Map<String, Value> {
     }
 }
 
-/// A GPU that should be busy and is not.
+/// A CPU or GPU that should be busy and is not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdleRule {

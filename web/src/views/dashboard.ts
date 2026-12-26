@@ -145,7 +145,7 @@ function hostRow(h: HostRollup): Html {
       ${old && h.status !== "disabled" && h.last_error && html`<div class="note wrap">${h.last_error}</div>`}</td>
     <td class="no-phone">${h.cpu_vendor && html`<span class="vbadge ${h.cpu_vendor}">${h.cpu_vendor.toUpperCase()}</span>`}${h.cpu_model ?? "—"}</td>
     <td data-label="CPU">${temperature(h.cpu_temp_c, severity(h.host, "cpu_temp", h.cpu_temp_c))}</td>
-    <td data-label="CPU use">${gauge(h.cpu_pct, severity(h.host, "cpu_usage", h.cpu_pct), "cpu")}</td>
+    <td data-label="CPU use">${gauge(h.cpu_pct, severity(h.host, "cpu_usage", h.cpu_pct) ?? severity(h.host, "cpu_usage_idle"), "cpu")}</td>
     <td data-label="Memory">${gauge(h.mem_pct, severity(h.host, "memory_usage", h.mem_pct), "ram", amount(h.mem_used_bytes, h.mem_total_bytes))}</td>
     <td data-label="GPUs">${gpus.join(" + ") || html`<span class="note">none</span>`}</td>
   </tr>`;

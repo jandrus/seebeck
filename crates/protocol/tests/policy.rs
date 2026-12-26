@@ -20,6 +20,10 @@ fn a_policy_stored_by_v0_1_0_loads_without_losing_custom_limits() {
     assert_eq!((p.disk_free_warn_gib, p.disk_free_crit_gib), (50, 20));
     assert_eq!((p.nvme_temp.warn, p.nvme_temp.crit), (70.0, 80.0));
     assert!(p.disk_not_mounted_enabled);
+    // Nobody gets an alert from a rule they have never seen.
+    assert!(!p.cpu_usage_idle.enabled);
+    assert_eq!(p.cpu_usage_idle.below_pct, 5.0);
+    assert_eq!(p.cpu_usage_idle.for_sec, 1800);
 }
 
 #[test]
@@ -73,12 +77,16 @@ fn a_partial_policy_is_rejected_by_the_api_type() {
 #[test]
 fn nonsensical_policies_are_rejected() {
     type Edit = fn(&mut AlarmPolicy);
-    let cases: [(&str, Edit); 12] = [
+    let cases: [(&str, Edit); 14] = [
         ("warn above crit", |p| p.cpu_temp.warn = 95.0),
         ("warn equals crit", |p| p.cpu_temp.warn = p.cpu_temp.crit),
         ("temperature out of range", |p| p.gpu_temp.crit = 1000.0),
         ("percentage above 100", |p| p.memory_usage_pct.crit = 150.0),
         ("negative percentage", |p| p.gpu_usage_idle_below_pct = -5.0),
+        ("idle above 100", |p| p.cpu_usage_idle.below_pct = 101.0),
+        ("idle for more than a week", |p| {
+            p.cpu_usage_idle.for_sec = 604_801
+        }),
         ("huge hysteresis", |p| p.hysteresis_c = 500.0),
         ("zero failures means offline", |p| {
             p.offline_after_failures = 0

@@ -111,7 +111,7 @@ function cards(): Html {
     )}
     ${card(
       "CPU use",
-      at("cpu_usage", host.cpu_pct),
+      at("cpu_usage", host.cpu_pct) ?? at("cpu_usage_idle"),
       value(host.cpu_pct, (v) => `${v.toFixed(0)}%`),
       live && snapshot ? count(snapshot.cpu.logical_cores, "thread") : none,
       false,

@@ -75,7 +75,14 @@ fn device(b: &Bench, host: &str, id: &str) -> Option<DeviceAlarms> {
 async fn an_upgrade_leaves_every_limit_as_it_was() {
     let (_dir, path) = database(V4);
     let b = Bench::on(Storage::open(&path).unwrap());
-    let before: HashMap<String, AlarmPolicy> = serde_json::from_str(V4_LIMITS).unwrap();
+    let mut before: HashMap<String, Value> = serde_json::from_str(V4_LIMITS).unwrap();
+    for policy in before.values_mut() {
+        // This rule came later. It must not report anything before somebody turns it on.
+        let off = json!({ "enabled": false, "below_pct": 5.0, "for_sec": 1800 });
+        assert_eq!(policy["cpu_usage_idle"], Value::Null);
+        policy["cpu_usage_idle"] = off;
+    }
+    let before: HashMap<String, AlarmPolicy> = serde_json::from_value(json!(before)).unwrap();
     assert_eq!(before.len(), 6);
     for (host, policy) in &before {
         assert_eq!(&b.limits(host).policy, policy, "{host}");
@@ -576,6 +583,13 @@ async fn the_engine_decides_as_the_web_page_expects() {
                         p.gpu_usage_idle_below_pct = limits("below").unwrap();
                         p.gpu_usage_idle_for_sec = 0;
                     }
+                    "cpu_usage_idle" => {
+                        p.cpu_usage_idle = IdleRule {
+                            enabled,
+                            below_pct: limits("below").unwrap(),
+                            for_sec: 0,
+                        };
+                    }
                     other => panic!("{other} is not known here"),
                 }
             })
@@ -585,7 +599,7 @@ async fn the_engine_decides_as_the_web_page_expects() {
                 match rule {
                     "cpu_temp" => s.cpu.temp_c = Some(value),
                     "gpu_temp" => s.gpus[0].temp_c = Some(value),
-                    "cpu_usage_pct" => s.cpu.usage_pct = Some(value),
+                    "cpu_usage_pct" | "cpu_usage_idle" => s.cpu.usage_pct = Some(value),
                     "gpu_usage_idle" => s.gpus[0].util_pct = Some(value),
                     "disk_inodes_pct" => with(vec![Filesystem {
                         inodes_used_pct: Some(value),
@@ -606,6 +620,37 @@ async fn the_engine_decides_as_the_web_page_expects() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn an_idle_cpu_is_reported_once_it_did_nothing_for_long_enough() {
+    let b = quick().await;
+    let idle = |s: &mut NodeSnapshot| s.cpu.usage_pct = Some(1.0);
+    let busy = |s: &mut NodeSnapshot| s.cpu.usage_pct = Some(30.0);
+    assert_eq!(b.run("rig-01", 3600, idle).await, [], "off at first");
+
+    b.limit("rig-01", |u| {
+        u.policy.cpu_usage_idle.enabled = true;
+        u.policy.cpu_usage_idle.for_sec = 60;
+    })
+    .unwrap();
+    assert_eq!(b.run("rig-01", 50, idle).await, []);
+    // A short job starts the time again.
+    assert_eq!(b.run("rig-01", 10, busy).await, []);
+    assert_eq!(b.run("rig-01", 60, idle).await, []);
+    assert_eq!(
+        b.run("rig-01", 10, idle).await,
+        [Change::Fired(Kind::CpuUsageIdle, Warning)]
+    );
+    assert!(b.firing()[0].message.starts_with("CPU on rig-01 is idle"));
+
+    let unknown = |s: &mut NodeSnapshot| s.cpu.usage_pct = None;
+    assert_eq!(b.run("rig-01", 60, unknown).await, [], "no reading");
+    assert_eq!(b.firing().len(), 1);
+    assert_eq!(
+        b.run("rig-01", 10, busy).await,
+        [Change::Closed(Kind::CpuUsageIdle, Recovered)]
+    );
 }
 
 #[tokio::test]

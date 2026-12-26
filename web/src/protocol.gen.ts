@@ -19,6 +19,7 @@ export interface AlarmPolicy {
   clock_skew_enabled: boolean;
   clock_skew_max_sec: number;
   cpu_temp: ThresholdPair;
+  cpu_usage_idle: IdleRule;
   cpu_usage_pct: ThresholdPair;
   disk_free_crit_gib: number;
   /** 0 for both sizes leaves the decision to the percentage alone. */
@@ -52,7 +53,7 @@ export interface AlarmPolicy {
   stale_telemetry_enabled: boolean;
 }
 
-export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "disk_space" | "disk_inodes" | "nvme_temp" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew" | "disk_not_mounted";
+export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "cpu_usage_idle" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "disk_space" | "disk_inodes" | "nvme_temp" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew" | "disk_not_mounted";
 
 export interface AlertEvent {
   device?: string | null;
@@ -514,7 +515,7 @@ export interface HostRollup {
 
 export type HostStatus = "online" | "degraded" | "critical" | "offline" | "stale" | "pending" | "disabled";
 
-/** A GPU that should be busy and is not. */
+/** A CPU or GPU that should be busy and is not. */
 export interface IdleRule {
   below_pct: number;
   enabled: boolean;

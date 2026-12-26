@@ -112,6 +112,7 @@ These are the defaults that Seebeck comes with:
 | NVMe temperature | 70 °C | 80 °C | 120 s | on |
 | GPU use high | 95 % | 99 % | 600 s | off |
 | GPU unexpectedly idle | below 5 % | | 1800 s | off |
+| CPU unexpectedly idle | below 5 % | | 1800 s | off |
 
 Seebeck also reports problems with the machines themselves. All of these are on at first:
 
@@ -142,4 +143,5 @@ If you removed a GPU or a disk on purpose, choose **Accept hardware** for that m
 - **Worse:** a warning that becomes critical sends a new message at once.
 - **Reminder:** while an alert is open, you get a reminder every 60 minutes. You can change the time or switch it off for each machine.
 - **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. If you raise a limit above the reading, the alert ends at the next reading, without this margin. For a disk whose limit is close to 100 %, less is enough. Missing data never ends an alert.
+- **Idle rules** work the other way round: every reading must be at or below the limit for the whole time. A single reading above it starts the time again, or ends the alert. A GPU that has powered itself down does not count as idle.
 - **Mute:** the button beside an alert mutes everything about that machine for one hour. On the **Alerts** page you can also mute one machine or all of them, for one condition or every condition, for a number of minutes. Muted alerts are recorded but not sent. The command line and the HTTP API call this a silence.

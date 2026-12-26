@@ -53,6 +53,7 @@ const policy = {
   gpu_usage_idle_enabled: false,
   gpu_usage_idle_below_pct: 5,
   gpu_usage_idle_for_sec: 1800,
+  cpu_usage_idle: { enabled: false, below_pct: 5, for_sec: 1800 },
   hysteresis_c: 2,
   hysteresis_pct: 3,
   renotify_interval_min: 60,
@@ -139,6 +140,7 @@ test("limits are said in few words, and in full", () => {
   assert.equal(short("cpu_temp", { enabled: false }), "Off");
   assert.equal(short("disk_space"), "90 / 95%");
   assert.equal(short("gpu_usage_idle", { enabled: true }), "below 5%");
+  assert.equal(short("cpu_usage_idle", { enabled: true }), "below 5%");
   assert.equal(short("disk_not_mounted"), "On");
   assert.equal(short("recovery"), "2 °C, 3%, every 60 min");
   assert.equal(short("recovery", { remind: 0 }), "2 °C, 3%, no reminders");
@@ -254,6 +256,7 @@ test("the distance to the next limit is said in words", () => {
   assert.deepEqual(at("cpu_temp", { value: 95 }, { enabled: false }), { level: null, text: "the rule is off" });
   assert.equal(at("gpu_usage_idle", { value: 3 }, { enabled: true }).text, "below the limit");
   assert.equal(at("gpu_usage_idle", { value: 40 }, { enabled: true }).text, "above the limit");
+  assert.deepEqual(at("cpu_usage_idle", { value: 3 }, { enabled: true }), { level: "warning", text: "below the limit" });
   const GIB = 1024 ** 3;
   const disk = (used: number, free: number) => ({ value: used, free: free * GIB, usable: (free * GIB) / (1 - used / 100) });
   assert.equal(at("disk_space", disk(61, 700)).text, "29 points below the warning");

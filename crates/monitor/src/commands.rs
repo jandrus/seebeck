@@ -414,6 +414,7 @@ fn other_trouble(kind: Kind) -> Option<&'static str> {
     Some(match kind {
         Kind::CpuTemp | Kind::GpuTemp | Kind::GpuHotspotTemp | Kind::HostOffline => return None,
         Kind::CpuUsage => "CPU use",
+        Kind::CpuUsageIdle => "CPU idle",
         Kind::MemoryUsage => "memory use",
         Kind::GpuUsageHigh => "GPU use",
         Kind::GpuUsageIdle => "GPU idle",

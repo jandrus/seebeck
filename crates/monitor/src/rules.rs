@@ -140,6 +140,7 @@ pub fn is_enabled(kind: Kind, p: &AlarmPolicy) -> bool {
         Kind::GpuTemp => p.gpu_temp.enabled,
         Kind::GpuHotspotTemp => p.gpu_hotspot_temp.enabled,
         Kind::CpuUsage => p.cpu_usage_pct.enabled,
+        Kind::CpuUsageIdle => p.cpu_usage_idle.enabled,
         Kind::MemoryUsage => p.memory_usage_pct.enabled,
         Kind::GpuUsageHigh => p.gpu_usage_high_pct.enabled,
         Kind::GpuUsageIdle => p.gpu_usage_idle_enabled,
@@ -423,6 +424,19 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
             .finding(usage)
             .on(cpu),
         );
+        let rule = &p.cpu_usage_idle;
+        out.push(
+            condition(
+                "cpu_idle",
+                Kind::CpuUsageIdle,
+                "cpu.usage_pct",
+                AlertSeverity::Warning,
+                rule.for_sec,
+                idle(&format!("CPU on {host}"), usage, rule.below_pct),
+            )
+            .measured(usage, rule.below_pct)
+            .on(cpu),
+        );
     }
     // A failed memory read arrives as zero total memory, not as zero use.
     if snap.memory.total_bytes > 0 {
@@ -439,6 +453,10 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
             .finding(snap.memory.usage_pct),
         );
     }
+}
+
+fn idle(what: &str, usage: f64, below: f64) -> Option<String> {
+    (usage <= below).then(|| format!("{what} is idle ({usage:.1}% <= {below:.1}%)"))
 }
 
 fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
@@ -510,12 +528,9 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
     }
 
     let below = p.gpu_usage_idle_below_pct;
-    let idle = match gpu.util_pct {
+    let problem = match gpu.util_pct {
         _ if suspended => None,
-        Some(u) if u <= below => Some(format!(
-            "{label} on {host} is idle ({u:.1}% <= {below:.1}%)"
-        )),
-        Some(_) => None,
+        Some(usage) => idle(&format!("{label} on {host}"), usage, below),
         None => return,
     };
     out.push(
@@ -525,7 +540,7 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
             &format!("gpu.{}.util_pct", gpu.index),
             AlertSeverity::Warning,
             p.gpu_usage_idle_for_sec,
-            idle,
+            problem,
         )
         .measured(gpu.util_pct.unwrap_or(0.0), below)
         .on_device(&label, &id),
