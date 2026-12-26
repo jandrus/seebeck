@@ -69,6 +69,7 @@ Seebeck sends email through a mailbox you already have. Open **Settings → Emai
 
 | Mailbox | Server | Port | Encryption | Password |
 |---|---|---|---|---|
+| Fastmail | `smtp.fastmail.com` | 465 | TLS | an [app password](https://www.fastmail.com/help/articles/360058752854/). Basic plans do not include sending through a mail server |
 | Gmail | `smtp.gmail.com` | 587 | STARTTLS | an [app password](https://support.google.com/accounts/answer/185833), which needs 2-Step Verification |
 | Your own or a company server | ask its administrator | 587 or 465 | STARTTLS or TLS | the one of that mailbox |
 
@@ -78,7 +79,7 @@ Seebeck sends email through a mailbox you already have. Open **Settings → Emai
 - The password is stored in the monitor's database, which only its service account can read. The API, command line and logs never show it.
 
 > [!NOTE]
-> Email has been tested with a test mail server, not yet with a real mailbox.
+> The test message has been tested with a real mailbox at Fastmail, but not yet with Gmail or a company mail server. Alerts themselves were tested only with a test mail server.
 
 ## Limits
 
