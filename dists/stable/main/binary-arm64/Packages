@@ -1,23 +1,23 @@
 Package: seebeck-monitor
-Version: 0.2.2
+Version: 0.2.3
 Architecture: arm64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
-Installed-Size: 8745
+Installed-Size: 8751
 Depends: libc6 (>= 2.31), systemd, tzdata
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.2_arm64.deb
-Size: 4205856
-SHA256: 94ad1c284c9360d9aa681656a4311a061e9b45dc3af33cf463b08ed59a555170
-SHA1: 8c522d6fed0dfaca73917425de10c3a29fb3c643
-MD5sum: 35eb3d91c88efb645b4062368f114c84
+Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.3_arm64.deb
+Size: 4207214
+SHA256: 832a9ac3e700651a1aa71fc607490d823daf116bc6e0eac38cddce39dcb974da
+SHA1: 41e6fa14815011fdde8331827a6997195f205787
+MD5sum: be5c1a36b65f1c6aed5a195607fa2d11
 Description: Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
  Telegram and email alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
 
 Package: seebeck-node
-Version: 0.2.2
+Version: 0.2.3
 Architecture: arm64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
@@ -27,11 +27,11 @@ Recommends: pci.ids
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-node/seebeck-node_0.2.2_arm64.deb
-Size: 1461460
-SHA256: bf493d7c3fa020258ed89f1ea4cc342814d9dc8e7ddd0f9b0070698cea7c70a3
-SHA1: 72b316c44118fa5eb839397696b42b95f6977e84
-MD5sum: c9f8165ef8ce47b5546447fdf58a7723
+Filename: pool/main/s/seebeck-node/seebeck-node_0.2.3_arm64.deb
+Size: 1461310
+SHA256: 1b4c648352084c4a11e961abc3887bce6535b2eb0eb53937aa767077baae320a
+SHA1: 58c9d127fc20ba3c51e1753dfc374e8e7a25332e
+MD5sum: 49219fe9dec183597cfb9b8365692770
 Description: Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
  Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
 
