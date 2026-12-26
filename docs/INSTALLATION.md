@@ -56,6 +56,18 @@ Then [set up and start](#set-up-and-start) both. New versions come with `apt upg
 
 There are packages for x86-64 and ARM64. The ARM64 ones have not been tried on real hardware yet.
 
+**Debian 11 and Ubuntu 20.04** have an older APT, which stops with `Invalid value set for option Signed-By … (not a fingerprint)`, because it cannot read a key inside that file. There, the key goes into a file of its own:
+
+```bash
+sudo rm -f /etc/apt/sources.list.d/seebeck.sources
+sudo mkdir -p /etc/apt/keyrings
+sudo curl -fsSL https://jandrus.github.io/seebeck/seebeck-archive-keyring.gpg -o /etc/apt/keyrings/seebeck.gpg
+echo 'deb [signed-by=/etc/apt/keyrings/seebeck.gpg] https://jandrus.github.io/seebeck stable main' | sudo tee /etc/apt/sources.list.d/seebeck.list
+sudo apt update
+```
+
+Ubuntu 20.04 also starts with Linux 5.4, which is too old for the disk readings. Everything else works. `sudo apt install linux-generic-hwe-20.04` and a restart bring Linux 5.15, and then the disks appear. On Debian 11 they work as it is.
+
 ## NixOS
 
 With a flake, add Seebeck to the inputs and its module to each machine:
