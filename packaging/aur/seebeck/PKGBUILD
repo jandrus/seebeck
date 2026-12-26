@@ -36,10 +36,9 @@ check() {
 
 package_seebeck-node() {
   pkgdesc="Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon"
-  depends=('glibc')
+  depends=('glibc' 'hwdata') # hwdata: the names of AMD GPUs
   optdepends=(
     'nvidia-utils: NVIDIA GPU telemetry via runtime-loaded libnvidia-ml.so.1'
-    'hwdata: PCI ID database for human-friendly AMD GPU names'
   )
   backup=('etc/seebeck/node.toml')
   install=seebeck-node.install
