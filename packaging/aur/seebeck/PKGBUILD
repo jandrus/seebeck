@@ -2,7 +2,7 @@
 # Before publishing, scripts/release/aur.sh replaces SKIP with the checksums of the release.
 pkgbase=seebeck
 pkgname=('seebeck-node' 'seebeck-monitor')
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="Agent-first, zero-Docker Linux hardware fleet monitor (stateless HTTP GET node + central monitor)"
 arch=('x86_64' 'aarch64')
