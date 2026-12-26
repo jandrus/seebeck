@@ -1,9 +1,9 @@
 import { api } from "../api";
 import { redrawView, refresh } from "../app";
-import { confirmDialog, field, isChecked, mayLeave, openDialog } from "../dialog";
-import { byId, flag, html, toast, type Html } from "../dom";
+import { confirmDialog, field, isChecked, mayLeave } from "../dialog";
+import { flag, html, toast, type Html } from "../dom";
 import { statusPill } from "../format";
-import { addHost, hostFields } from "../hosts";
+import { addHost, hostFields, hostOf, probeAnswer } from "../hosts";
 import type { EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
 import { defaultsLine, limitsTable } from "../limit-views";
 import { machineIn } from "../limits";
@@ -181,7 +181,7 @@ function nodesTab(): Html {
         <button type="button" class="btn bottom" data-action="probe">Test</button>
         <button type="submit" class="btn primary bottom">Add</button>
       </div>
-      <p class="panel-sub" id="probeOutput" role="status"></p>
+      ${probeAnswer()}
     </form>
   </div>
   <div class="table-wrap" data-live="nodes"></div>`;
@@ -207,7 +207,7 @@ function nodeTable(): Html {
           <td data-label="Polled every">${n.poll_interval_sec ? `${n.poll_interval_sec} s` : "default"}</td>
           ${tags && html`<td data-label="Tags">${n.tags.join(", ") || "–"}</td>`}
           <td class="full"><div class="inline-row">
-            ${button("editNode", "Edit")}
+            ${button("editHost", "Edit")}
             ${button("toggleNode", n.enabled ? "Disable" : "Enable")}
             ${button("acceptHardware", "Accept hardware", "", "No longer report hardware and disks that are missing now")}
             ${button("deleteNode", "Delete", "danger")}
@@ -218,40 +218,9 @@ function nodeTable(): Html {
   </table>`;
 }
 
-function nodeOf(el: HTMLElement): NodeConfigEntry {
-  const node = state.settings.nodes?.find((n) => n.id === Number(el.dataset.id));
-  if (!node) throw new Error("This host no longer exists");
-  return node;
-}
-
 function asUpsert(node: NodeConfigEntry): Required<NodeConfigUpsert> {
   const { name, url, enabled, tags, poll_interval_sec = null } = node;
   return { name, url, enabled, tags, poll_interval_sec };
-}
-
-async function editNode(node: NodeConfigEntry): Promise<void> {
-  const saved = await openDialog({
-    title: `Edit ${node.name}`,
-    submit: "Save",
-    body: html`
-      <div class="field"><label for="eName">Name</label><input type="text" id="eName" name="name" value="${node.name}" required /></div>
-      <div class="field"><label for="eUrl">Address</label><input type="url" id="eUrl" name="url" value="${node.url}" required /></div>
-      <div class="field"><label for="eEvery">Poll every (seconds, empty for the default)</label>
-        <input type="number" id="eEvery" name="every" min="1" value="${node.poll_interval_sec}" /></div>
-      <div class="field"><label for="eTags">Tags, separated by commas</label><input type="text" id="eTags" name="tags" value="${node.tags.join(", ")}" /></div>
-      <label class="check-label"><input type="checkbox" name="enabled"${flag("checked", node.enabled)} /> Poll this host and raise alerts</label>`,
-    onSubmit: async (form) => {
-      await api.updateNode(node.id, {
-        name: field(form, "name").trim(),
-        url: field(form, "url").trim(),
-        poll_interval_sec: Number(field(form, "every")) || null,
-        tags: field(form, "tags").split(",").map((t) => t.trim()).filter(Boolean),
-        enabled: isChecked(form, "enabled"),
-      });
-    },
-  });
-  if (saved) toast("Host saved");
-  await refresh();
 }
 
 // ---- View ----------------------------------------------------------------
@@ -313,15 +282,14 @@ export const settings: View = {
       // A port somebody chose on purpose stays.
       if (usual && ENCRYPTION.some((e) => e.port === Number(port.value))) port.value = String(usual.port);
     },
-    editNode: (el) => editNode(nodeOf(el)),
     toggleNode: async (el) => {
-      const node = nodeOf(el);
+      const node = hostOf(el);
       await api.updateNode(node.id, { ...asUpsert(node), enabled: !node.enabled });
       toast(node.enabled ? `${node.name} is no longer polled` : `${node.name} is polled again`);
       await refresh();
     },
     acceptHardware: async (el) => {
-      const node = nodeOf(el);
+      const node = hostOf(el);
       const ok = await confirmDialog(
         `Accept the hardware ${node.name} has now?`,
         "Hardware and disks that are missing now will no longer be reported as missing.",
@@ -333,7 +301,7 @@ export const settings: View = {
       await refresh();
     },
     deleteNode: async (el) => {
-      const node = nodeOf(el);
+      const node = hostOf(el);
       const ok = await confirmDialog(
         `Delete ${node.name}?`,
         "Its history, alerts, muting and own limits are deleted too. To keep them, disable the host instead.",
@@ -357,7 +325,7 @@ export const settings: View = {
     addNode: async (form) => {
       await addHost(form);
       form.reset();
-      byId("probeOutput").textContent = "";
+      form.querySelector("[data-answer]")!.textContent = "";
       await refresh();
     },
   },

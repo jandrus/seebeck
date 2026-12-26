@@ -7,7 +7,7 @@ import { mayLeave, unsavedForm } from "./dialog";
 import { byId, errorText, forget, toast, undoable } from "./dom";
 import { isEdited } from "./forms";
 import { hurry } from "./history";
-import { openAddHost, probe } from "./hosts";
+import { openAddHost, openEditHost, probe } from "./hosts";
 import { openAllLimits, openLimits, openLoadDefaults } from "./limit-dialog";
 import { state, type ViewId } from "./state";
 import type { Action } from "./view";
@@ -32,6 +32,7 @@ const actions: Record<string, Action> = {
     return changePassword();
   },
   addHost: openAddHost,
+  editHost: openEditHost,
   probe,
   host: (el) => openHost((el instanceof HTMLSelectElement ? el.value : el.dataset.host) || null),
   limit: openLimits,

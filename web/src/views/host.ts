@@ -22,7 +22,7 @@ import {
   visibleDisks,
   visibleGpus,
 } from "../readings";
-import { state } from "../state";
+import { can, state } from "../state";
 import type { View } from "../view";
 import { pastAlerts } from "./alerts";
 
@@ -196,10 +196,13 @@ const TITLES = {
   sensorsTitle: heading("Temperature sensors", "Temperature sensors"),
 };
 
-const panel = (title: string, live: string) => html`<section class="panel">
-  <div class="panel-header"><h3 class="panel-title">${title}</h3></div>
+const panel = (title: string, live: string, button?: Html | false) => html`<section class="panel">
+  <div class="panel-header"><h3 class="panel-title">${title}</h3>${button}</div>
   <div class="table-wrap" data-live="${live}"></div>
 </section>`;
+
+const editButton = () =>
+  can("manage_nodes") && html`<button class="btn small" data-action="editHost" data-id="${rollup()?.id}" title="Change its name, address and polling">Edit</button>`;
 
 const readingsPanel = (live: "gpus" | "disks" | "drives" | "sensors") => html`<section class="panel">
   <div class="panel-header"><h3 class="panel-title" data-live="${live}Title"></h3></div>
@@ -220,7 +223,7 @@ export const hostPage: View = {
     return html`<div data-live="filters"></div>
       <div class="content">
         <div data-live="cards"></div>
-        <div class="chart-grid">${panel("Active alerts", "alarms")}${panel("This machine", "about")}</div>
+        <div class="chart-grid">${panel("Active alerts", "alarms")}${panel("This machine", "about", editButton())}</div>
         <h2 class="part-title">Processor and memory</h2>
         <div class="chart-grid" data-live="processorCharts"></div>
         <h2 class="part-title">GPUs</h2>
