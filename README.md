@@ -175,7 +175,7 @@ Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.
 
 Seebeck is two programs: the **node** on every machine you want to watch, and the **monitor** on one of them.
 
-**Arch Linux, CachyOS** (AUR):
+**Arch Linux, CachyOS** (AUR, with `yay` or `paru`):
 
 ```bash
 yay -S seebeck-node-bin      # on each machine
@@ -191,16 +191,37 @@ sudo apt install seebeck-node      # on each machine
 sudo apt install seebeck-monitor   # on one machine
 ```
 
-**NixOS**, with the module from this flake (`github:jandrus/seebeck`):
+**NixOS** ([all steps](docs/INSTALLATION.md#nixos), also without flakes):
 
 ```nix
-# On each machine. 10.0.1.5 is the address of your monitor, the only one that may ask.
+# In flake.nix
+inputs.seebeck.url = "github:jandrus/seebeck";
+# and there, for each machine
+modules = [ ./configuration.nix seebeck.nixosModules.default ];
+
+# In configuration.nix, on each machine. 10.0.1.5 is the address of your monitor, the only one that may ask.
 services.seebeck-node = { enable = true; openFirewall = true; settings.allow_from = [ "10.0.1.5" ]; };
 # On one machine
 services.seebeck-monitor = { enable = true; openFirewall = true; };
 ```
 
-**Next:** [set up and start both](docs/INSTALLATION.md#set-up-and-start), or see [all steps for NixOS](docs/INSTALLATION.md#nixos).
+**Any other Linux with systemd:** [build it](#build-it-yourself), then [install it by hand](docs/INSTALLATION.md#any-other-linux).
+
+### Set up and start
+
+On NixOS both already run, and [the guide](docs/INSTALLATION.md#nixos) shows how to create the administrator. On all other systems:
+
+```bash
+# On each machine. 10.0.1.5 is the address of your monitor, the only one that may ask.
+sudo seebeck-node setup --allow-from 10.0.1.5
+sudo systemctl enable --now seebeck-node
+
+# On the one machine with the monitor. This creates the administrator.
+sudo seebeck setup
+sudo systemctl enable --now seebeck-monitor
+```
+
+Open `http://<the monitor>:8080`, sign in, and choose **Add host** for each machine, with an address such as `http://10.0.1.11:9110`.
 
 > [!WARNING]
 > The web page uses plain HTTP, and at first anyone who can reach it can look at the dashboard without an account. Before you open it to a network, read [Security](docs/INSTALLATION.md#security).
