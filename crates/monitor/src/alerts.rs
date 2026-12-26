@@ -401,6 +401,10 @@ impl HostRun<'_> {
     }
 }
 
+/// A limit that rises by less was not raised by anybody: a large disk is judged by what is
+/// free, and that limit moves a little in percent when the size of the disk does.
+const RAISED: f64 = 0.05;
+
 /// Which levels the reading is at. The margin applies only to a level the incident
 /// has already reached, so it can hold an alert but never raise one. `before` is the limit
 /// that the incident was last compared with.
@@ -416,11 +420,8 @@ fn levels_met(check: &Check, current: Option<AlertSeverity>, before: Option<f64>
         } => {
             let critical = current == Some(AlertSeverity::Critical);
             // Somebody raised the limit. An alert must not go on because of the old one.
-            let (limit, margin) = match critical {
-                true => (crit, crit_margin),
-                false => (warn, warn_margin),
-            };
-            let raised = before.is_some_and(|before| limit - before > *margin);
+            let limit = if critical { crit } else { warn };
+            let raised = before.is_some_and(|before| limit - before > RAISED);
             let slack = |reached: bool, margin: &f64| match reached && !raised {
                 true => *margin,
                 false => 0.0,

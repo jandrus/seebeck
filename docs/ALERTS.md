@@ -140,5 +140,5 @@ If you removed a GPU or a disk on purpose, choose **Accept hardware** for that m
 - **Start:** the reading must stay above the limit for the time in the table. Warning and critical are timed separately.
 - **Worse:** a warning that becomes critical sends a new message at once.
 - **Reminder:** while an alert is open, you get a reminder every 60 minutes. You can change the time or switch it off for each machine.
-- **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. For a disk whose limit is close to 100 %, less is enough. Missing data never ends an alert.
+- **End:** a new reading must be 2 °C or 3 percentage points below the limit. You can change both. If you raise a limit above the reading, the alert ends at the next reading, without this margin. For a disk whose limit is close to 100 %, less is enough. Missing data never ends an alert.
 - **Mute:** the button beside an alert mutes everything about that machine for one hour. On the **Alerts** page you can also mute one machine or all of them, for one condition or every condition, for a number of minutes. Muted alerts are recorded but not sent. The command line and the HTTP API call this a silence.

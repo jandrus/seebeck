@@ -95,6 +95,9 @@ function marginAt(rule: Rule, limit: number, margins: Margins): number {
   return rule.device === "filesystem" ? Math.min(most, (100 - limit) / 2) : most;
 }
 
+/** A limit that rises by less was not raised by anybody, as in the monitor (`RAISED` in `alerts.rs`). */
+const RAISED = 0.05;
+
 /** The level of a reading with these limits. An alert that is open goes on for a while below its limit. */
 export function levelOf(rule: Rule, values: Values, reading: Reading, margins: Margins, alert: Alert | null): AlertSeverity | null {
   if (values.enabled === false) return null;
@@ -108,7 +111,7 @@ export function levelOf(rule: Rule, values: Values, reading: Reading, margins: M
   const critical = alert?.severity === "critical";
   const now = critical ? crit : warn;
   // An alert must not go on because of a limit that somebody has raised since.
-  const raised = alert?.threshold != null && now - alert.threshold > margin(now);
+  const raised = alert?.threshold != null && now - alert.threshold > RAISED;
   const begins = (limit: number, reached: boolean) => limit - (reached && !raised ? margin(limit) : 0);
   if (value >= begins(crit, critical)) return "critical";
   return value >= begins(warn, alert !== null) ? "warning" : null;

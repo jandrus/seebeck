@@ -9,13 +9,27 @@
     { "limits": { "warn": 80, "crit": 90 }, "value": 77.9, "level": null },
     { "limits": { "warn": 80, "crit": 90 }, "value": 79.9, "level": null }
   ] },
-  { "what": "a limit raised by no more than the margin keeps it", "rule": "gpu_temp", "steps": [
-    { "limits": { "warn": 80, "crit": 90 }, "value": 81, "level": "warning" },
-    { "limits": { "warn": 82, "crit": 90 }, "value": 81, "level": "warning" }
+  { "what": "a limit raised by exactly the margin ends the alert below it", "rule": "cpu_usage_pct", "steps": [
+    { "limits": { "warn": 90, "crit": 98 }, "value": 92, "level": "warning" },
+    { "limits": { "warn": 93, "crit": 98 }, "value": 92, "level": null }
   ] },
-  { "what": "a limit raised by more does not", "rule": "gpu_temp", "steps": [
+  { "what": "a limit raised by less than the margin does so too", "rule": "gpu_temp", "steps": [
+    { "limits": { "warn": 80, "crit": 90 }, "value": 80.2, "level": "warning" },
+    { "limits": { "warn": 80.5, "crit": 90 }, "value": 80.2, "level": null }
+  ] },
+  { "what": "a raised limit that the reading still reaches has its margin", "rule": "gpu_temp", "steps": [
+    { "limits": { "warn": 80, "crit": 90 }, "value": 84, "level": "warning" },
+    { "limits": { "warn": 82, "crit": 90 }, "value": 84, "level": "warning" },
+    { "limits": { "warn": 82, "crit": 90 }, "value": 80, "level": "warning" },
+    { "limits": { "warn": 82, "crit": 90 }, "value": 79.9, "level": null }
+  ] },
+  { "what": "a lowered limit has its margin", "rule": "gpu_temp", "steps": [
     { "limits": { "warn": 80, "crit": 90 }, "value": 81, "level": "warning" },
-    { "limits": { "warn": 82.5, "crit": 90 }, "value": 81, "level": null }
+    { "limits": { "warn": 79, "crit": 90 }, "value": 78, "level": "warning" }
+  ] },
+  { "what": "a slightly higher critical limit turns the alert into a warning", "rule": "gpu_temp", "steps": [
+    { "limits": { "warn": 80, "crit": 90 }, "value": 90.5, "level": "critical" },
+    { "limits": { "warn": 80, "crit": 91 }, "value": 90.5, "level": "warning" }
   ] },
   { "what": "a higher critical limit turns the alert into a warning", "rule": "gpu_temp", "steps": [
     { "limits": { "warn": 80, "crit": 90 }, "value": 92, "level": "critical" },
@@ -61,6 +75,10 @@
     { "limits": { "warn": 90, "crit": 95, "free_warn": 50, "free_crit": 20 }, "size_gib": 2000, "free_gib": 74, "level": "warning" },
     { "limits": { "warn": 90, "crit": 95, "free_warn": 50, "free_crit": 20 }, "size_gib": 2000, "free_gib": 76, "level": null },
     { "limits": { "warn": 90, "crit": 95, "free_warn": 50, "free_crit": 20 }, "size_gib": 2000, "free_gib": 19, "level": "critical" }
+  ] },
+  { "what": "nobody raised the limit of a large disk whose size changes a little", "rule": "disk_space", "steps": [
+    { "limits": { "warn": 90, "crit": 95, "free_warn": 50, "free_crit": 20 }, "size_gib": 2000, "free_gib": 45, "level": "warning" },
+    { "limits": { "warn": 90, "crit": 95, "free_warn": 50, "free_crit": 20 }, "size_gib": 2002, "free_gib": 60, "level": "warning" }
   ] },
   { "what": "without sizes only the percentage counts", "rule": "disk_space", "steps": [
     { "limits": { "warn": 90, "crit": 95, "free_warn": 0, "free_crit": 0 }, "size_gib": 2000, "free_gib": 180, "level": "warning" },

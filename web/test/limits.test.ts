@@ -269,6 +269,7 @@ test("the page says what saving does to an alert", () => {
   const warning: Alert = { severity: "warning", threshold: 80 };
   const critical: Alert = { severity: "critical", threshold: 90 };
   assert.deepEqual(say(83, { warn: 85 }, warning), { good: true, text: "Saving this ends the alert." });
+  assert.equal(say(81, { warn: 82 }, warning)?.text, "Saving this ends the alert.");
   assert.equal(say(83, { enabled: false }, warning)?.text, "Saving this ends the alert.");
   assert.equal(say(92, { crit: 95 }, critical)?.text, "Saving this turns the alert into a warning.");
   assert.deepEqual(say(72, { warn: 70 }, null), { good: false, text: "You get an alert if it stays there for 2 min." });
