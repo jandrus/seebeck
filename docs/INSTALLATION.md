@@ -66,7 +66,7 @@ echo 'deb [signed-by=/etc/apt/keyrings/seebeck.gpg] https://jandrus.github.io/se
 sudo apt update
 ```
 
-Ubuntu 20.04 also starts with Linux 5.4, which is too old for the disk readings. Everything else works. `sudo apt install linux-generic-hwe-20.04` and a restart bring Linux 5.15, and then the disks appear. On Debian 11 they work as it is.
+Ubuntu 20.04 also starts with Linux 5.4, which is too old for the disk readings. Everything else works. `sudo apt install linux-generic-hwe-20.04` and a restart bring Linux 5.15, and then the disks appear. The package does not do this by itself, because a new kernel needs a restart and can stop other drivers from working. On Debian 11 the disks work as it is.
 
 ## NixOS
 

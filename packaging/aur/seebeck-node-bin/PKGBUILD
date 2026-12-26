@@ -7,10 +7,9 @@ pkgdesc="Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry
 arch=('x86_64' 'aarch64')
 url="https://github.com/jandrus/seebeck"
 license=('AGPL-3.0-only')
-depends=('glibc')
+depends=('glibc' 'hwdata') # hwdata: the names of AMD GPUs
 optdepends=(
   'nvidia-utils: NVIDIA GPU telemetry via runtime-loaded libnvidia-ml.so.1'
-  'hwdata: PCI ID database for human-friendly AMD GPU names'
 )
 provides=('seebeck-node')
 conflicts=('seebeck-node')
