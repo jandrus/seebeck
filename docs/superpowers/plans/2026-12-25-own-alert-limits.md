@@ -156,7 +156,7 @@ The rules keep working on an ordinary `AlarmPolicy`. `check_gpu`, `check_filesys
 
 **When a limit changes,** the next fresh reading is compared with the new one. Three details need a change:
 
-- **Raising a limit ends its alert.** Today an alert at 84 °C stays open after its limit is raised from 80 to 85 °C, because of the recovery margin, and then says "84 °C (limit 85 °C)". If a limit has risen by more than the margin, the margin does not count for that reading.
+- **Raising a limit ends its alert.** Today an alert at 84 °C stays open after its limit is raised from 80 to 85 °C, because of the recovery margin, and then says "84 °C (limit 85 °C)". If a limit has risen, the margin does not count for that reading. (Corrected on 2026-12-26: at first it had to rise by more than the margin, so raising 90 to 93 % kept an alert at 92 %.)
 - **A rule that is switched off forgets its waiting time.** A timer remembers its rule and device, and goes when the rule is off. Switching it on again starts from zero.
 - **A very low limit can be left again.** The margin is at most half the limit, as disks have it already. Otherwise a warning at 2 % with a margin of 3 would never end. Nothing changes for limits above 6 %.
 

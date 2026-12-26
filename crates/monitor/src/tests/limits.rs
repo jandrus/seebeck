@@ -515,14 +515,16 @@ async fn raising_a_limit_ends_the_alert_that_it_no_longer_covers() {
         warn(85.0, 84.0).await,
         [Change::Closed(Kind::GpuTemp, Recovered)]
     );
-    // The margin still holds an alert at an unchanged or slightly higher limit.
+    // The margin holds an alert at an unchanged limit, but not at a slightly higher one.
     assert_eq!(
         warn(80.0, 81.0).await,
         [Change::Fired(Kind::GpuTemp, Warning)]
     );
-    assert_eq!(warn(80.0, 78.0).await, []);
-    assert_eq!(warn(82.0, 81.0).await, []);
-    assert_eq!(b.firing().len(), 1);
+    assert_eq!(warn(80.0, 79.0).await, []);
+    assert_eq!(
+        warn(80.5, 79.0).await,
+        [Change::Closed(Kind::GpuTemp, Recovered)]
+    );
 }
 
 #[tokio::test]
