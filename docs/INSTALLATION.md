@@ -174,6 +174,8 @@ sudo systemctl enable --now seebeck-monitor
 
 Open `http://<the monitor>:8080`, sign in, choose **Add host** on the dashboard and enter the address of a node, such as `http://10.0.1.11:9110`. Choose **Test**, then **Add**. **Settings → Hosts** can do the same.
 
+If a machine gets another IP address, or you want another name for it, open its page and choose **Edit** next to **This machine**. It keeps its history, alerts and alert limits. Links with the old name, such as those in earlier alert messages, no longer open its page.
+
 If a machine has a firewall, let the monitor through to TCP port 9110 of each node, and your browser through to port 8080 of the monitor.
 
 ## The installer, for scripts and AI agents

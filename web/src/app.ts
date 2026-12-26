@@ -43,6 +43,15 @@ export function openHost(host: string | null): Promise<void> {
   return go(host === null ? "dashboard" : "host", host);
 }
 
+/** If the page of `from` is open, it is now the page of `to`. The old name opens nothing. */
+export function renameOpenHost(from: string, to: string): void {
+  if (state.host !== from) return;
+  state.host = to;
+  // The frame does not contain the name. Kept, it leaves the page where somebody reads.
+  drawn.place = placeOf(true);
+  history.replaceState(null, "", addressOf(state.view, to));
+}
+
 // ---- Drawing -------------------------------------------------------------
 
 /** What the frame on the page was drawn for. Another account may see other forms. */
@@ -55,7 +64,8 @@ function audience(): string {
 }
 
 /** The page that is open. A host that is added or deleted needs another frame. */
-const place = () => JSON.stringify([state.view, state.host, state.summary?.hosts.some((h) => h.host === state.host)]);
+const place = () => placeOf(!!state.summary?.hosts.some((h) => h.host === state.host));
+const placeOf = (known: boolean) => JSON.stringify([state.view, state.host, known]);
 
 const mayOpen = (view: View) => hasAccess() && (mayView() || !view.showsFleet);
 
@@ -72,7 +82,6 @@ function frame(): Html {
 export function redrawView(): void {
   drawn = { place: place(), audience: audience(), signedIn: !!state.auth?.user };
   byId("view").innerHTML = frame().text;
-  document.title = `${currentView().title} · Seebeck`;
   drawParts();
 }
 
@@ -97,6 +106,7 @@ function draw(): void {
 }
 
 function drawParts(): void {
+  document.title = `${currentView().title} · Seebeck`;
   show(byId("rail"), rail());
   show(byId("topbar"), topbar());
   show(byId("banner"), banner());
@@ -225,6 +235,13 @@ export function refresh(): Promise<void> {
     void requireAccount();
   });
   return queue;
+}
+
+/** Runs `work` while no refresh is under way, which would see only half of what it changes. */
+export function betweenRefreshes(work: () => Promise<void>): Promise<void> {
+  const done = queue.then(work);
+  queue = done.catch(() => {});
+  return done;
 }
 
 let timer = 0;

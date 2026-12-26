@@ -368,6 +368,23 @@ async fn renaming_a_node_keeps_everything_and_deleting_removes_it() {
     assert_eq!(b.core.list_silences().unwrap(), []);
 }
 
+#[tokio::test]
+async fn an_open_alert_uses_the_new_name_after_the_next_poll() {
+    let b = Bench::new();
+    let id = b.add("rig-01");
+    b.policy(|p| p.cpu_temp.for_sec = 0);
+    b.run("rig-01", 20, |s| s.cpu.temp_c = Some(99.0)).await;
+    let mut renamed = node("rig-01");
+    renamed.name = "lab-01".into();
+    b.core.update_node(id, &renamed).unwrap();
+    b.run("rig-01", 20, |s| s.cpu.temp_c = Some(99.0)).await;
+    let detail = b.core.inspect_host("lab-01", ReadScope::LOCAL).unwrap();
+    let [alert] = &detail.active_alerts[..] else {
+        panic!("{:?}", detail.active_alerts);
+    };
+    assert!(alert.message.contains("lab-01"), "{}", alert.message);
+}
+
 #[test]
 fn a_name_can_be_used_once() {
     let b = Bench::new();

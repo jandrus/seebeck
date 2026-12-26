@@ -70,7 +70,7 @@ A large disk is not reported while much space is left on it: at first, the warni
 
 ### A page for each machine
 
-Click a machine to open its own page, with all its readings, their history and its past alerts. Choose a period from 15 minutes to 30 days. When you point at a chart, a line marks the same moment in all charts of the page. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
+Click a machine to open its own page, with all its readings, their history and its past alerts. You can change its name and address there too. Choose a period from 15 minutes to 30 days. When you point at a chart, a line marks the same moment in all charts of the page. Readings are kept for 30 days, unless you [choose another time](docs/INSTALLATION.md#how-long-readings-are-kept).
 
 <p>
   <picture>
