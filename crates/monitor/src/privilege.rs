@@ -9,6 +9,8 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, fchown};
 use std::path::{Path, PathBuf};
 
+use crate::storage::CURRENT_VERSION;
+
 const SERVICE_USER: &str = "seebeck";
 
 /// Creates the state directory if needed, repairs files an earlier version left behind
@@ -58,13 +60,16 @@ fn create_state_dir(dir: &Path) -> Result<(), String> {
 }
 
 fn database_files(db_path: &Path) -> impl Iterator<Item = PathBuf> {
-    ["", "-wal", "-shm", ".lock", ".v1-backup"]
+    let backups = (1..CURRENT_VERSION).map(|version| format!(".v{version}-backup"));
+    ["", "-wal", "-shm", ".lock"]
+        .map(String::from)
+        .into_iter()
+        .chain(backups)
         .map(|suffix| {
             let mut name = db_path.as_os_str().to_owned();
             name.push(suffix);
             PathBuf::from(name)
         })
-        .into_iter()
 }
 
 /// Changes the owner of a regular file.

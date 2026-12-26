@@ -24,12 +24,12 @@
     <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/media/phone.webp">
     <source media="(max-width: 640px)" srcset="docs/media/tour-phone.webp">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/tour-still.webp">
-    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 72 to 89 °C. Its reading turns amber, then red, and an alert appears. The page of the machine shows the rise in its charts, and the alert ends after the GPU has cooled down.">
+    <img src="docs/media/tour.webp" width="100%" alt="Screen recording of the Seebeck dashboard with five machines, their ten GPUs and their disks. One GPU on the machine atlas heats up from 72 to 89 °C. Its reading turns amber, then red, and an alert appears. The page of the machine shows the limits of this GPU and the rise in its charts, and the alert ends after the GPU has cooled down.">
   </picture>
 </a></p>
 
 <p align="center"><sub>
-  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (60 seconds, MP4).<br>
+  A real recording, cut shorter. <a href="docs/media/tour.mp4">Watch all of it</a> (75 seconds, MP4).<br>
   In all pictures here, the five machines are simulated and the history and past alerts are prepared data.<br>
   The wait before an alert was shortened for the recordings. Normally a GPU must be too hot for 120 seconds.
 </sub></p>
@@ -49,7 +49,7 @@ NVIDIA and AMD cards stand side by side, also when one machine has both. A readi
 <p>
   <picture>
     <source media="(max-width: 640px)" srcset="docs/media/gpus-phone.webp">
-    <img src="docs/media/gpus.webp" width="100%" alt="Table of ten GPUs on four machines with temperature, use, memory, power and fan speed. GPU 1 on atlas, an NVIDIA GeForce RTX 4090, is at 88 °C while its fan stands still, and is marked red.">
+    <img src="docs/media/gpus.webp" width="100%" alt="Table of ten GPUs on four machines with temperature, use, memory, power and fan speed. GPU 1 on atlas, an NVIDIA GeForce RTX 4090, is at 89 °C while its fan stands still, and is marked red.">
   </picture>
 </p>
 
@@ -84,7 +84,7 @@ Click a machine to open its own page, with all its readings, their history and i
 On a phone the menu lies at the bottom, and each row of a table becomes a card, so nothing is cut off.
 
 <p align="center">
-  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 88 °C, the fullest disk, at 96 %, and the two active alerts are marked red.">
+  <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.5 °C, the fullest disk, at 96 %, and the two active alerts are marked red.">
   <img src="docs/media/phone-gpus.webp" width="257" alt="The GPUs on a phone, as cards with temperature, use, memory, power and fan speed. The card of the hot GPU is marked red.">
   <img src="docs/media/phone-machine.webp" width="257" alt="Charts of one machine on a phone: temperature and use of its GPUs over one hour, with the latest and highest values below.">
 </p>
@@ -129,7 +129,7 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 ## Alerts
 
 <p align="center">
-  <img src="docs/media/alert.webp" width="428" alt="An active alert: GPU 1 on atlas is at 88 °C, threshold 85 °C, level critical. A button mutes all alerts of atlas for one hour.">
+  <img src="docs/media/alert.webp" width="428" alt="An active alert: GPU 1 on atlas is at 89 °C, threshold 85 °C, level critical. One button changes this limit, another mutes all alerts of atlas for one hour.">
 </p>
 
 - **A short peak does not wake you.** A limit must be passed for a time that you choose before an alert is sent.
@@ -138,12 +138,12 @@ You set the limits, alerts, machines and users on the web page, not in files. A 
 - **Telegram and email do not depend on each other.** If one of them fails, the other still delivers.
 - **More than heat.** Seebeck also reports disks that are almost full, machines that are offline, sensors that fail, and a disk or GPU that was there before and is gone.
 
-Useful limits are set from the start. You can change them for all machines or for a single one, and mute alerts while you work on a machine.
+Useful limits are set from the start. Every machine has its own, and a single GPU or disk can differ from its machine. You change them right beside the readings, and see what will happen before you save. The same change can go to several machines at once. While you work on a machine, you can mute its alerts.
 
-<p>
+<p align="center">
   <picture>
     <source media="(max-width: 640px)" srcset="docs/media/limits-phone.webp">
-    <img src="docs/media/limits.webp" width="100%" alt="Settings page with alert limits, such as GPU temperature: warning at 80 °C, critical at 85 °C, for 120 seconds. Each limit can be switched off.">
+    <img src="docs/media/limits.webp" width="640" alt="Window with the limits for the GPU temperature on atlas: warning at 80 °C, critical at 85 °C, for 120 seconds. GPU 1 has limits of its own, 85 and 92 °C. Below each GPU is its reading now, and how far it is from the warning.">
   </picture>
 </p>
 

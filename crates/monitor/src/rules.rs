@@ -7,6 +7,7 @@ use seebeck_protocol::{
     GpuPowerState, NodeSnapshot, NvmeScan, SensorError, ThresholdPair,
 };
 
+use crate::limits::HostLimits;
 use crate::storage::disks::{DiskKind, KnownDisk, NewScans, is_lasting};
 use crate::storage::nodes::{NodeRuntime, gpu_id};
 
@@ -62,7 +63,7 @@ pub enum Check {
 
 pub struct HostContext<'a> {
     pub node: &'a NodeRuntime,
-    pub policy: &'a AlarmPolicy,
+    pub limits: &'a HostLimits,
     pub outcome: PollOutcome,
     pub new_scans: NewScans,
     /// How often this host is polled.
@@ -112,7 +113,7 @@ pub fn longest_gap_sec(ctx: &HostContext<'_>, key: &str) -> u64 {
         DiskKind::Filesystem => s.filesystems.as_ref().map(|scan| scan.interval_sec),
         DiskKind::Nvme => s.nvme.as_ref().map(|scan| scan.interval_sec),
     });
-    stale_limit_sec(ctx.node, ctx.policy, ctx.poll_interval_sec)
+    stale_limit_sec(ctx.node, ctx.limits.machine(), ctx.poll_interval_sec)
         .max(interval.unwrap_or(0).saturating_mul(3))
 }
 
@@ -160,7 +161,7 @@ pub fn evaluate(ctx: &HostContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     match ctx.outcome {
         // An offline host stays offline until a poll succeeds.
-        PollOutcome::NotPolled if is_offline(ctx.node, ctx.policy, ctx.now) => {
+        PollOutcome::NotPolled if is_offline(ctx.node, ctx.limits.machine(), ctx.now) => {
             check_offline(ctx, &mut out);
         }
         PollOutcome::NotPolled => return out,
@@ -195,7 +196,7 @@ pub fn evaluate(ctx: &HostContext<'_>) -> Vec<Finding> {
             check_drives(ctx, scan, &mut out);
         }
     }
-    out.retain(|f| is_enabled(f.kind, ctx.policy));
+    out.retain(|f| is_enabled(f.kind, ctx.limits.of(f.device_id.as_deref())));
     out
 }
 
@@ -250,7 +251,7 @@ impl Finding {
 fn check_offline(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
     let node = ctx.node;
     let host = &node.config.name;
-    let offline = is_offline(node, ctx.policy, ctx.now);
+    let offline = is_offline(node, ctx.limits.machine(), ctx.now);
     // A few failures are not enough to say either way.
     if !offline && node.consecutive_failures > 0 {
         return;
@@ -278,7 +279,7 @@ fn check_offline(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
 /// Checks that depend on the node answering, not on what it measured.
 fn check_link(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
     let host = &ctx.node.config.name;
-    let limit = stale_limit_sec(ctx.node, ctx.policy, ctx.poll_interval_sec);
+    let limit = stale_limit_sec(ctx.node, ctx.limits.machine(), ctx.poll_interval_sec);
     let age = ctx
         .node
         .advanced_at
@@ -300,7 +301,7 @@ fn check_link(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
     );
 
     let latency = ctx.node.last_latency_ms.unwrap_or(0);
-    let limit = ctx.policy.high_latency_ms;
+    let limit = ctx.limits.machine().high_latency_ms;
     out.push(
         condition(
             "high_latency",
@@ -320,7 +321,7 @@ fn check_clock(ctx: &HostContext<'_>, out: &mut Vec<Finding>) {
         return;
     };
     let host = &ctx.node.config.name;
-    let limit = ctx.policy.clock_skew_max_sec as i64;
+    let limit = ctx.limits.machine().clock_skew_max_sec as i64;
     // A sample may be one interval old when it is read, which looks like a slow clock.
     let sample = ctx
         .node
@@ -353,13 +354,23 @@ struct Level<'a> {
     kind: Kind,
     metric: String,
     pair: &'a ThresholdPair,
-    margins: (f64, f64),
+    /// How far below a level counts as over, before it is fitted to the level.
+    hysteresis: f64,
     subject: String,
     unit: &'static str,
 }
 
 impl Level<'_> {
     fn finding(self, value: f64) -> Finding {
+        let margin = |level: f64| {
+            // Leaves room above 0, or an alert at a very low limit could never end.
+            let margin = self.hysteresis.min(level / 2.0);
+            match self.kind {
+                // Disks fill up slowly, so their limits may well be just below 100 %.
+                Kind::DiskSpace | Kind::DiskInodes => margin.min((100.0 - level) / 2.0),
+                _ => margin,
+            }
+        };
         Finding {
             key: self.key,
             kind: self.kind,
@@ -371,8 +382,8 @@ impl Level<'_> {
                 value,
                 warn: self.pair.warn,
                 crit: self.pair.crit,
-                warn_margin: self.margins.0,
-                crit_margin: self.margins.1,
+                warn_margin: margin(self.pair.warn),
+                crit_margin: margin(self.pair.crit),
                 subject: self.subject,
                 unit: self.unit,
             },
@@ -381,7 +392,7 @@ impl Level<'_> {
 }
 
 fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>) {
-    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    let (host, p) = (&ctx.node.config.name, ctx.limits.machine());
     let cpu = &snap.cpu.model;
     if let Some(t) = snap.cpu.temp_c {
         out.push(
@@ -390,7 +401,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::CpuTemp,
                 metric: "cpu.temp_c".into(),
                 pair: &p.cpu_temp,
-                margins: (p.hysteresis_c, p.hysteresis_c),
+                hysteresis: p.hysteresis_c,
                 subject: format!("CPU temperature on {host} ({cpu})"),
                 unit: "°C",
             }
@@ -405,7 +416,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::CpuUsage,
                 metric: "cpu.usage_pct".into(),
                 pair: &p.cpu_usage_pct,
-                margins: (p.hysteresis_pct, p.hysteresis_pct),
+                hysteresis: p.hysteresis_pct,
                 subject: format!("CPU utilization on {host}"),
                 unit: "%",
             }
@@ -421,7 +432,7 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
                 kind: Kind::MemoryUsage,
                 metric: "memory.usage_pct".into(),
                 pair: &p.memory_usage_pct,
-                margins: (p.hysteresis_pct, p.hysteresis_pct),
+                hysteresis: p.hysteresis_pct,
                 subject: format!("Memory utilization on {host}"),
                 unit: "%",
             }
@@ -431,8 +442,9 @@ fn check_host(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Finding>
 }
 
 fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
-    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    let host = &ctx.node.config.name;
     let id = gpu_id(gpu, &ctx.node.baseline_gpus);
+    let p = ctx.limits.of(Some(&id));
     let label = format!("GPU {} ({})", gpu.index, gpu.model);
     let suspended = gpu.power_state == GpuPowerState::Suspended;
 
@@ -478,7 +490,7 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
             gpu.vram_pct,
         ),
     ];
-    for (suffix, kind, field, pair, margin, noun, unit, value) in levels {
+    for (suffix, kind, field, pair, hysteresis, noun, unit, value) in levels {
         // The driver powered the card down, so it is neither hot nor busy.
         let value = if suspended { Some(0.0) } else { value };
         let Some(value) = value else { continue };
@@ -488,7 +500,7 @@ fn check_gpu(ctx: &HostContext<'_>, gpu: &GpuMetrics, out: &mut Vec<Finding>) {
                 kind,
                 metric: format!("gpu.{}.{field}", gpu.index),
                 pair,
-                margins: (margin, margin),
+                hysteresis,
                 subject: format!("{label} on {host} {noun}"),
                 unit,
             }
@@ -576,7 +588,7 @@ fn check_sensors(ctx: &HostContext<'_>, snap: &NodeSnapshot, out: &mut Vec<Findi
                 } else {
                     AlertSeverity::Warning
                 },
-                ctx.policy.sensor_error_for_sec,
+                ctx.limits.machine().sensor_error_for_sec,
                 Some(format!("Sensor error on {host} [{}]: {messages}", err.code)),
             )
             .on(err.device.as_ref().unwrap_or(&err.component)),
@@ -643,12 +655,13 @@ fn remembered(node: &NodeRuntime, kind: DiskKind) -> impl Iterator<Item = &Known
 }
 
 fn check_filesystems(ctx: &HostContext<'_>, scan: &FilesystemScan, out: &mut Vec<Finding>) {
-    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    let host = &ctx.node.config.name;
     for known in remembered(ctx.node, DiskKind::Filesystem) {
+        let p = ctx.limits.of(Some(&known.id));
         let label = shortened(&known.name);
         let listed = scan.items.iter().find(|f| f.id == known.id);
         if let Some(f) = listed {
-            out.extend(check_space(ctx, &label, f));
+            out.extend(check_space(host, p, &label, f));
             out.extend(f.inodes_used_pct.map(|used| {
                 let pair = &p.disk_inodes_pct;
                 Level {
@@ -656,10 +669,7 @@ fn check_filesystems(ctx: &HostContext<'_>, scan: &FilesystemScan, out: &mut Vec
                     kind: Kind::DiskInodes,
                     metric: "disk.inodes_used_pct".into(),
                     pair,
-                    margins: (
-                        pct_margin(p.hysteresis_pct, pair.warn),
-                        pct_margin(p.hysteresis_pct, pair.crit),
-                    ),
+                    hysteresis: p.hysteresis_pct,
                     subject: format!("Inode use of disk {label} on {host}"),
                     unit: "%",
                 }
@@ -692,8 +702,7 @@ fn check_filesystems(ctx: &HostContext<'_>, scan: &FilesystemScan, out: &mut Vec
     }
 }
 
-fn check_space(ctx: &HostContext<'_>, label: &str, f: &Filesystem) -> Option<Finding> {
-    let (host, p) = (&ctx.node.config.name, ctx.policy);
+fn check_space(host: &str, p: &AlarmPolicy, label: &str, f: &Filesystem) -> Option<Finding> {
     let (used_pct, used, free) = (f.used_pct?, f.used_bytes?, f.free_bytes?);
     let usable = used.saturating_add(free);
     let level = |pct, free_gib| effective_pct(pct, free_gib, usable);
@@ -708,10 +717,7 @@ fn check_space(ctx: &HostContext<'_>, label: &str, f: &Filesystem) -> Option<Fin
         kind: Kind::DiskSpace,
         metric: "disk.used_pct".into(),
         pair: &pair,
-        margins: (
-            pct_margin(p.hysteresis_pct, pair.warn),
-            pct_margin(p.hysteresis_pct, pair.crit),
-        ),
+        hysteresis: p.hysteresis_pct,
         subject: format!(
             "Disk {label} on {host} has {} free of {} and",
             size(free),
@@ -724,9 +730,10 @@ fn check_space(ctx: &HostContext<'_>, label: &str, f: &Filesystem) -> Option<Fin
 }
 
 fn check_drives(ctx: &HostContext<'_>, scan: &NvmeScan, out: &mut Vec<Finding>) {
-    let (host, p) = (&ctx.node.config.name, ctx.policy);
+    let host = &ctx.node.config.name;
     for known in remembered(ctx.node, DiskKind::Nvme) {
-        let label = format!("{} ({})", known.name, known.detail);
+        let p = ctx.limits.of(Some(&known.id));
+        let label = known.label();
         let listed = scan.items.iter().find(|d| d.id == known.id);
         if let Some(temp) = listed.and_then(|d| d.temp_c) {
             out.push(
@@ -735,7 +742,7 @@ fn check_drives(ctx: &HostContext<'_>, scan: &NvmeScan, out: &mut Vec<Finding>) 
                     kind: Kind::NvmeTemp,
                     metric: "nvme.temp_c".into(),
                     pair: &p.nvme_temp,
-                    margins: (p.hysteresis_c, p.hysteresis_c),
+                    hysteresis: p.hysteresis_c,
                     subject: format!("NVMe {label} on {host} temperature"),
                     unit: "°C",
                 }
@@ -770,11 +777,6 @@ fn effective_pct(pct: f64, free_gib: u64, usable_bytes: u64) -> f64 {
         return pct;
     }
     pct.max(100.0 * (1.0 - free_gib as f64 * GIB / usable_bytes as f64))
-}
-
-/// How far below `level` a percentage must fall. Always leaves room above 0 and below 100.
-fn pct_margin(hysteresis: f64, level: f64) -> f64 {
-    hysteresis.min(level / 2.0).min((100.0 - level) / 2.0)
 }
 
 /// A number of bytes for people, such as "41.2 GiB".

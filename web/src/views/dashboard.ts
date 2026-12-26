@@ -6,6 +6,7 @@ import { flag, html, type Html } from "../dom";
 import { hostChoice, periodChoice } from "../filters";
 import { count, isReporting, readingAge, statusPill } from "../format";
 import { CHARTS, drawSlots, loadChart, newSlot, type Slot } from "../history";
+import { severity } from "../lookup";
 import type { HostRollup } from "../protocol.gen";
 import {
   alarmList,
@@ -18,7 +19,6 @@ import {
   gpuTable,
   hostLink,
   notKnown,
-  severity,
   temperature,
   visibleHosts,
 } from "../readings";
@@ -67,7 +67,7 @@ function kpis(): Html {
     .sort((a, b) => b.temp_c! - a.temp_c!)[0];
   const disk = fullest(state.disks.filter((d) => live.has(d.host)), summary.anomalies);
   const cpuLevel = cpu && severity(cpu.host, "cpu_temp", cpu.cpu_temp_c);
-  const gpuLevel = gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpuName(gpu));
+  const gpuLevel = gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpu.gpu_id);
 
   const alarmLevel = { healthy: null, unknown: null, degraded: "warning", critical: "critical" } as const;
   // The severity of alarms stands below their number. A monitor problem is not an alarm.

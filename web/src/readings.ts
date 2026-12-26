@@ -3,8 +3,10 @@ import { addressOf } from "./address";
 import { diskAlert, fullness, shortened, size } from "./disks";
 import { html, type Html } from "./dom";
 import { dateTime, duration, gib, isReporting, KIND_LABELS, statusPill } from "./format";
+import { limitCell, limitHead, PENCIL } from "./limit-views";
+import { limitsOf, rollupOf, severity } from "./lookup";
+import { hasLevels, ruleAbout } from "./policy";
 import type {
-  AlarmPolicy,
   AlertConditionKind,
   AlertSeverity,
   AnomalyItem,
@@ -14,19 +16,6 @@ import type {
   HostStatus,
 } from "./protocol.gen";
 import { can, state } from "./state";
-
-export type LevelKey = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage_pct" | "memory_usage_pct" | "gpu_vram_pct" | "nvme_temp";
-
-/** The rule that limits each kind of reading. Disk space is judged by its alerts alone. */
-const LIMITS: Partial<Record<AlertConditionKind, LevelKey>> = {
-  cpu_temp: "cpu_temp",
-  gpu_temp: "gpu_temp",
-  gpu_hotspot_temp: "gpu_hotspot_temp",
-  cpu_usage: "cpu_usage_pct",
-  memory_usage: "memory_usage_pct",
-  gpu_vram_usage: "gpu_vram_pct",
-  nvme_temp: "nvme_temp",
-};
 
 /** The hosts to show: all on the dashboard, and one on its own page. */
 export function visibleHosts(): HostRollup[] {
@@ -43,29 +32,6 @@ export function visibleGpus(): FleetGpuEntry[] {
 
 export function visibleDisks(): HostDisks[] {
   return state.disks.filter((d) => state.host === null || d.host === state.host);
-}
-
-/** The limits a host really has. Null for accounts that may not see them. */
-export function policyOf(host: string | null): AlarmPolicy | null {
-  const own = state.settings.host_overrides?.find((o) => o.host === host);
-  return own?.effective ?? state.settings.alarms ?? null;
-}
-
-/** The severity of a reading: that of its alert, or of the limit it has just passed. */
-export function severity(
-  host: string,
-  kind: AlertConditionKind,
-  value?: number | null,
-  device?: string | { id: string }
-): AlertSeverity | null {
-  const isIt = (a: AnomalyItem) =>
-    device === undefined || (typeof device === "string" ? a.device === device : a.device_id === device.id);
-  const alert = state.summary?.anomalies.find((a) => a.host === host && a.kind === kind && isIt(a));
-  if (alert) return alert.severity;
-  const rule = LIMITS[kind];
-  const pair = rule && policyOf(host)?.[rule];
-  if (!pair?.enabled || value == null || value < pair.warn) return null;
-  return value >= pair.crit ? "critical" : "warning";
 }
 
 /** Stands where data is missing, so that an empty list is not taken for good news. */
@@ -99,19 +65,20 @@ export function amount(used: number | null | undefined, total: number | null | u
   return used != null && total ? `${gib(used)} / ${gib(total)}` : undefined;
 }
 
-/** One of the large numbers at the top of a page. It can lead to a host or to the alerts. */
+/** One of the large numbers at the top of a page. It can lead to a host or to the alerts, or show its limits. */
 export function card(
   label: string,
   level: AlertSeverity | null | undefined,
   value: Html | string,
   sub: string,
-  leadsTo?: { host: string } | "alerts" | false
+  leadsTo?: { host: string } | "alerts" | false,
+  limits?: Html | false
 ): Html {
   const look = html`kpi-card ${level && PILL[level]}`;
   const content = html`<div class="kpi-label">${label}</div>
     <div class="kpi-val">${value}</div>
     <div class="kpi-sub" title="${sub}">${sub}</div>`;
-  if (!leadsTo) return html`<div class="${look}">${content}</div>`;
+  if (!leadsTo) return html`<div class="${look}">${content}${limits}</div>`;
   const link =
     leadsTo === "alerts"
       ? html`href="${addressOf("alerts", null)}" data-action="view" data-view="alerts"`
@@ -145,10 +112,10 @@ export function gpuTable(): Html {
   const gpus = visibleGpus();
   if (gpus.length === 0) return html`<div class="empty-state">${state.host === null ? "No GPUs match the filters." : "No GPUs."}</div>`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>GPU</th><th>Temperature (hotspot)</th><th>GPU use</th><th>VRAM</th><th>Power</th><th>Fan</th></tr></thead>
+    <thead><tr>${hostHead()}<th>GPU</th><th>Temperature (hotspot)</th>${limitHead()}<th>GPU use</th><th>VRAM</th><th>Power</th><th>Fan</th></tr></thead>
     <tbody>
       ${gpus.map((g) => {
-        const at = (kind: AlertConditionKind, value?: number | null) => severity(g.host, kind, value, gpuName(g));
+        const at = (kind: AlertConditionKind, value?: number | null) => severity(g.host, kind, value, g.gpu_id);
         const hotspot = at("gpu_hotspot_temp", g.hotspot_temp_c);
         const temp = at("gpu_temp", g.temp_c);
         const asleep = g.power_state === "suspended";
@@ -158,6 +125,7 @@ export function gpuTable(): Html {
             ${asleep && html`<span class="pill muted">Asleep</span>`}</td>
           <td class="head">${temperature(g.temp_c, temp)}
             ${g.hotspot_temp_c != null && html`<span class="${hotspot ? `pill ${PILL[hotspot]}` : "note"}">(<span class="only-phone">hotspot </span>${g.hotspot_temp_c.toFixed(0)} °C)</span>`}</td>
+          ${limitCell(g.host, "gpu_temp", g.gpu_id)}
           <td data-label="Use">${gauge(g.util_pct, at("gpu_usage_high") ?? at("gpu_usage_idle"), "cpu")}</td>
           <td data-label="VRAM">${gauge(g.vram_pct, at("gpu_vram_usage", g.vram_pct), "vram", amount(g.vram_used_bytes, g.vram_total_bytes))}</td>
           <td>${g.power_watts != null ? `${g.power_watts.toFixed(0)} W` : "—"}</td>
@@ -187,7 +155,7 @@ export function diskTable(): Html {
   const rows = visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f })));
   if (rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>Disk</th><th>Used</th><th>Free</th><th>Inodes</th><th>Type</th></tr></thead>
+    <thead><tr>${hostHead()}<th>Disk</th><th>Used</th>${limitHead()}<th>Free</th><th>Inodes</th><th>Type</th></tr></thead>
     <tbody>
       ${rows.map(({ d, f }) => {
         const space = diskAlert(alerts, d.host, "disk_space", f.id);
@@ -196,6 +164,7 @@ export function diskTable(): Html {
           ${hostCell(d.host, d.status, f.id)}
           <td class="path ${second("next")}" title="${f.path}">${shortened(f.path)}</td>
           <td class="head">${gauge(f.used_pct, space, "disk")}</td>
+          ${limitCell(d.host, "disk_space", f.id)}
           <td data-label="Free">${f.free_bytes != null && f.total_bytes != null
             ? html`${size(f.free_bytes)} <span class="note">of ${size(f.total_bytes)}</span>`
             : "—"}</td>
@@ -216,14 +185,15 @@ export function driveTable(): Html {
   const rows = visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n })));
   if (rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>Drive</th><th>Temperature</th><th>Critical for the drive</th><th>Model</th></tr></thead>
+    <thead><tr>${hostHead()}<th>Drive</th><th>Temperature</th>${limitHead()}<th>Critical for the drive</th><th>Model</th></tr></thead>
     <tbody>
       ${rows.map(({ d, n }) => {
-        const level = severity(d.host, "nvme_temp", n.temp_c, n);
+        const level = severity(d.host, "nvme_temp", n.temp_c, n.id);
         return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, n.id)}
           <td class="${second("next")}">${n.name}</td>
           <td class="head">${temperature(n.temp_c, level)}</td>
+          ${limitCell(d.host, "nvme_temp", n.id)}
           <td data-label="Critical for the drive">${n.crit_c != null ? `${n.crit_c.toFixed(0)} °C` : html`<span class="note">not stated</span>`}</td>
           <td class="full">${n.model}</td>
         </tr>`;
@@ -243,19 +213,27 @@ export const muteButton = (a: AnomalyItem): Html | false =>
   can("manage_silences") && !a.silenced && html`<button class="btn small" data-action="mute" data-host="${a.host}"
     data-key="mute-${a.host}-${a.kind}-${a.device_id ?? ""}" title="Nothing about ${a.host} is sent for one hour. Its alerts still appear here.">Mute all ${a.host} alerts for 1 h</button>`;
 
+/** Opens the rule behind an alert, with the device that it is about. */
+function changeButton(a: AnomalyItem): Html | false {
+  const limits = limitsOf(a.host);
+  const rule = ruleAbout(a.kind);
+  return !!limits && html`<button class="btn small" data-action="limit" data-node="${limits.node_id}" data-rule="${rule.id}" data-device="${rule.device && a.device_id}"
+    data-key="change-${a.host}-${a.kind}-${a.device_id ?? ""}">${PENCIL} Change this ${hasLevels(rule) ? "limit" : "rule"}</button>`;
+}
+
 /** The active alarms, or the first few of them. */
 export function alarmList(longest = Infinity): Html {
   const summary = state.summary;
   if (!summary) return notKnown();
   const alarms = summary.anomalies.filter((a) => state.host === null || a.host === state.host);
   if (alarms.length === 0) {
-    const quiet = {
-      healthy: "No active alerts.",
-      unknown: "There are no current readings to judge.",
-      degraded: "No alerts, but the monitor has a problem.",
-      critical: "No active alerts.",
-    };
-    return html`<div class="empty-state">${quiet[summary.fleet_status]}</div>`;
+    const host = state.host === null ? null : rollupOf(state.host);
+    const unknown = host ? !isReporting(host.status) : summary.fleet_status === "unknown";
+    // Without any alert, only the monitor itself can be the reason.
+    const problem = summary.fleet_status === "degraded" && summary.anomalies.length === 0;
+    return html`<div class="empty-state">${
+      unknown ? "There are no current readings to judge." : problem ? "No alerts, but the monitor has a problem." : "No active alerts."
+    }</div>`;
   }
   return html`<div class="alert-list">
     ${alarms.slice(0, longest).map(
@@ -266,7 +244,7 @@ export function alarmList(longest = Infinity): Html {
           <span class="pill ${a.silenced ? "muted" : PILL[a.severity]}">${a.silenced ? "Muted" : a.severity === "critical" ? "Critical" : "Warning"}</span>
         </div>
         <div class="note wrap">${a.message}${a.no_data && " (no current reading)"}</div>
-        ${muteButton(a)}
+        <div class="chips">${changeButton(a)}${muteButton(a)}</div>
       </div>`
     )}
     ${alarms.length > longest && html`<button class="btn small" data-action="openAlerts" data-key="more">${alarms.length - longest} more</button>`}

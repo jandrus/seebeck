@@ -5,6 +5,14 @@ export interface AccessSettings {
   allow_anonymous_view: boolean;
 }
 
+/** The limits that a new machine starts with. Changing them changes no other machine. */
+export interface AlarmDefaults {
+  policy: AlarmPolicy;
+  /** Changes with the limits. Send back the one you read: if somebody else has changed
+   * them since, nothing is stored and the answer is 409. */
+  revision: string;
+}
+
 /** Alarm rules. Every field is required here, because a PUT replaces the whole
  * policy. Use [`AlarmPolicy::from_stored`] for policies written by other versions. */
 export interface AlarmPolicy {
@@ -42,40 +50,6 @@ export interface AlarmPolicy {
   sensor_error_for_sec: number;
   stale_after_sec: number;
   stale_telemetry_enabled: boolean;
-}
-
-/** One host's differences from the fleet-wide policy. Anything omitted follows it. */
-export interface AlarmPolicyOverride {
-  clock_skew_enabled?: boolean | null;
-  clock_skew_max_sec?: number | null;
-  cpu_temp?: ThresholdOverride | null;
-  cpu_usage_pct?: ThresholdOverride | null;
-  disk_free_crit_gib?: number | null;
-  disk_free_warn_gib?: number | null;
-  disk_inodes_pct?: ThresholdOverride | null;
-  disk_not_mounted_enabled?: boolean | null;
-  disk_used_pct?: ThresholdOverride | null;
-  gpu_hotspot_temp?: ThresholdOverride | null;
-  gpu_temp?: ThresholdOverride | null;
-  gpu_usage_high_pct?: ThresholdOverride | null;
-  gpu_usage_idle_below_pct?: number | null;
-  gpu_usage_idle_enabled?: boolean | null;
-  gpu_usage_idle_for_sec?: number | null;
-  gpu_vram_pct?: ThresholdOverride | null;
-  hardware_drop_enabled?: boolean | null;
-  high_latency_ms?: number | null;
-  hysteresis_c?: number | null;
-  hysteresis_pct?: number | null;
-  memory_usage_pct?: ThresholdOverride | null;
-  nvme_temp?: ThresholdOverride | null;
-  offline_after_failures?: number | null;
-  offline_after_sec?: number | null;
-  offline_enabled?: boolean | null;
-  renotify_interval_min?: number | null;
-  sensor_error_enabled?: boolean | null;
-  sensor_error_for_sec?: number | null;
-  stale_after_sec?: number | null;
-  stale_telemetry_enabled?: boolean | null;
 }
 
 export type AlertConditionKind = "cpu_temp" | "gpu_temp" | "gpu_hotspot_temp" | "cpu_usage" | "memory_usage" | "gpu_usage_high" | "gpu_usage_idle" | "gpu_vram_usage" | "disk_space" | "disk_inodes" | "nvme_temp" | "host_offline" | "sensor_error" | "hardware_dropped" | "stale_telemetry" | "clock_skew" | "disk_not_mounted";
@@ -201,8 +175,46 @@ export interface CreateUserRequest {
   username: string;
 }
 
+export interface DeviceAlarms {
+  /** As `gpu_id` or `disk` elsewhere. */
+  id: string;
+  kind: DeviceKind;
+  /** As alerts name it, such as `GPU 0 (NVIDIA RTX A5000)` or `/data`. */
+  name: string;
+  own: DeviceRules;
+}
+
+/** What kind of part of a machine can have rules of its own. */
+export type DeviceKind = "gpu" | "filesystem" | "nvme";
+
+/** The rules in which one device differs from its machine. Each replaces a whole rule, so
+ * it makes sense by itself. A rule that is absent follows the machine. */
+export interface DeviceRules {
+  disk_inodes_pct?: ThresholdPair | null;
+  disk_not_mounted_enabled?: boolean | null;
+  disk_space?: DiskSpaceRule | null;
+  gpu_hotspot_temp?: ThresholdPair | null;
+  gpu_temp?: ThresholdPair | null;
+  gpu_usage_high_pct?: ThresholdPair | null;
+  gpu_usage_idle?: IdleRule | null;
+  gpu_vram_pct?: ThresholdPair | null;
+  nvme_temp?: ThresholdPair | null;
+}
+
+export interface DeviceUpdate {
+  id: string;
+  own: DeviceRules;
+}
+
 export interface DiskList {
   hosts: HostDisks[];
+}
+
+/** How full a file system may get. See [`AlarmPolicy::disk_used_pct`]. */
+export interface DiskSpaceRule {
+  free_crit_gib: number;
+  free_warn_gib: number;
+  used_pct: ThresholdPair;
 }
 
 export interface DoctorCheck {
@@ -311,6 +323,8 @@ export interface FleetCounts {
 
 export interface FleetGpuEntry {
   fan_pct?: number | null;
+  /** Stays the same when the position changes. Alerts, limits and history use it. */
+  gpu_id: string;
   host: string;
   host_status: HostStatus;
   hotspot_temp_c?: number | null;
@@ -391,11 +405,25 @@ export interface HistoryPoint {
   value: number;
 }
 
-export interface HostAlarmOverride {
-  /** The fleet-wide policy with these differences applied. */
-  effective: AlarmPolicy;
+/** The alert limits of one machine and of its devices. */
+export interface HostAlarms {
+  /** Every device that can have rules of its own, also one that is missing now. */
+  devices: DeviceAlarms[];
   host: string;
-  overrides: AlarmPolicyOverride;
+  node_id: number;
+  policy: AlarmPolicy;
+  /** See [`HostAlarmsUpdate::revision`]. */
+  revision: string;
+}
+
+/** New limits for one machine. They replace all it had. */
+export interface HostAlarmsUpdate {
+  /** Devices with rules of their own. One that is not listed follows the machine. */
+  devices?: DeviceUpdate[];
+  policy: AlarmPolicy;
+  /** Changes with the limits. Send back the one you read: if somebody else has changed
+   * them since, nothing is stored and the answer is 409. */
+  revision: string;
 }
 
 /** One host in [`FleetOverview`]. */
@@ -416,7 +444,7 @@ export interface HostBrief {
 export interface HostDetail {
   active_alerts: AlertEvent[];
   /** Present only for callers who may manage alarms. */
-  effective_policy?: AlarmPolicy | null;
+  alarms?: HostAlarms | null;
   rollup: HostRollup;
   snapshot?: NodeSnapshot | null;
 }
@@ -443,7 +471,7 @@ export interface HostInspection {
   last_seen_at?: string | null;
   memory?: MemoryMetrics | null;
   nvme?: NvmeScan | null;
-  policy?: AlarmPolicy | null;
+  policy?: HostAlarms | null;
   sensor_errors: SensorError[];
   status: HostStatus;
   unsupported: UnsupportedReading[];
@@ -485,6 +513,13 @@ export interface HostRollup {
 }
 
 export type HostStatus = "online" | "degraded" | "critical" | "offline" | "stale" | "pending" | "disabled";
+
+/** A GPU that should be busy and is not. */
+export interface IdleRule {
+  below_pct: number;
+  enabled: boolean;
+  for_sec: number;
+}
 
 export interface LoginRequest {
   password: string;
@@ -546,9 +581,9 @@ export interface MonitorProblem {
 /** Settings the caller may see. A section is absent without its `manage_*` permission. */
 export interface MonitorSettingsView {
   access?: AccessSettings | null;
-  alarms?: AlarmPolicy | null;
+  alarms?: AlarmDefaults | null;
   email?: EmailSettingsView | null;
-  host_overrides?: HostAlarmOverride[] | null;
+  host_alarms?: HostAlarms[] | null;
   nodes?: NodeConfigEntry[] | null;
   telegram?: TelegramSettingsView | null;
 }
@@ -731,13 +766,6 @@ export interface TempSensorReading {
   high_c?: number | null;
   label: string;
   temp_c: number;
-}
-
-export interface ThresholdOverride {
-  crit?: number | null;
-  enabled?: boolean | null;
-  for_sec?: number | null;
-  warn?: number | null;
 }
 
 export interface ThresholdPair {

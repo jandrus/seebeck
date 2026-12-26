@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::schema::DateTime;
 
 use crate::{
-    AlarmPolicy, AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor,
-    FilesystemScan, GpuMetrics, MemoryMetrics, NodeSnapshot, NvmeScan, SensorError,
-    UnsupportedReading,
+    AlertConditionKind, AlertEvent, AlertSeverity, CpuMetrics, CpuVendor, FilesystemScan,
+    GpuMetrics, HostAlarms, MemoryMetrics, NodeSnapshot, NvmeScan, SensorError, UnsupportedReading,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -214,6 +213,9 @@ pub struct FleetGpuEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<DateTime>")]
     pub last_seen_at: Option<Timestamp>,
+    /// Stays the same when the position changes. Alerts, limits and history use it.
+    #[serde(default)]
+    pub gpu_id: String,
     #[serde(flatten)]
     pub gpu: GpuMetrics,
 }
@@ -248,7 +250,7 @@ pub struct HostDetail {
     pub active_alerts: Vec<AlertEvent>,
     /// Present only for callers who may manage alarms.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub effective_policy: Option<AlarmPolicy>,
+    pub alarms: Option<HostAlarms>,
 }
 
 /// Result of the MCP tool `inspect_host`. Sections that were not asked for are absent.
@@ -279,7 +281,7 @@ pub struct HostInspection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<AlertEvent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub policy: Option<AlarmPolicy>,
+    pub policy: Option<HostAlarms>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

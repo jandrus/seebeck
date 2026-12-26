@@ -19,10 +19,12 @@ collection before claiming Windows support.
   - Every sensor source runs on its own thread (`sampler.rs`), so a stuck driver cannot hold up the others.
   - **Hard invariant:** `seebeck-node` NEVER stores alarm thresholds, alert state, or credentials, and NEVER exposes `POST`, `PUT`, `DELETE`, or `PATCH` endpoints (all non-`GET`/`HEAD` requests MUST return `405 Method Not Allowed` with `Allow: GET, HEAD`).
 - `crates/monitor` (`seebeck`): Central aggregator, SQLite WAL store, alert engine, Telegram and email notifiers, embedded Web UI, agent CLI, and MCP server.
-  - `MonitorCore` (`core.rs`, `fleet.rs`, `delivery.rs`, `commands.rs`, `alerts.rs`, `rules.rs`, `storage/`) is the single deep module owning polling, SQLite persistence, alarm evaluation, Telegram and email delivery, and RBAC.
+  - `MonitorCore` (`core.rs`, `fleet.rs`, `delivery.rs`, `commands.rs`, `alerts.rs`, `rules.rs`, `limits.rs`, `storage/`) is the single deep module owning polling, SQLite persistence, alarm evaluation, Telegram and email delivery, and RBAC.
   - `http.rs` is a thin adapter over `MonitorCore`. `cli.rs` and `mcp.rs` are clients of the running monitor through its local read-only socket (`client.rs`). Only `serve`, `setup`, `setup-code` and `users` open the database.
   - Per-host data is keyed by node id, and GPU data by device id. Names and positions are labels that can change.
   - **Alert rules:** missing data is never good news. Only a fresh reading resolves an alert. An alert change and its notifications are written in one transaction.
+  - **Alert limits:** each machine has a complete policy of its own, copied from the defaults when it is added. A device replaces whole rules of its machine (`DeviceRules`), never single numbers. Changes name the `revision` they are based on, and an old one is refused with 409.
+  - **The page predicts alerts** (`web/src/limits.ts`), so it repeats the levels of `rules.rs`. `crates/monitor/src/tests/fixtures/levels.json` holds cases that both sides must pass: extend it when a level is computed differently. `web/src/policy.ts` describes every rule and repeats the ranges of `AlarmPolicy::validate`.
   - **Channels:** Telegram and email each have their own queue, retries and record of what they announced (`Channel`). One failing never delays or silences the other.
   - **Telegram commands** (`commands.rs`) only read, are answered only in the configured chat, and show no more than `ReadScope::of(None)`. The list in `README.md` and `docs/ALERTS.md` must match `COMMANDS`; a test compares them.
   - **One word for one thing** in everything people read: an *alert*, never an alarm, and to *mute* it. The code, the command line and the HTTP API keep `alarm` and `silence` in their names.

@@ -1,6 +1,6 @@
 use seebeck_protocol::{
-    AlarmPolicyOverride, AlertConditionKind as Kind, AlertResolution::*, AlertSeverity::*,
-    AlertState, CreateSilenceRequest, GpuPowerState, NodeSnapshot, ThresholdOverride,
+    AlertConditionKind as Kind, AlertResolution::*, AlertSeverity::*, AlertState,
+    CreateSilenceRequest, GpuPowerState, NodeSnapshot,
 };
 
 use super::*;
@@ -430,25 +430,6 @@ async fn a_failed_memory_read_is_not_zero_use() {
     };
     assert_eq!(b.run("rig-01", 10, failed).await, []);
     assert_eq!(b.firing().len(), 1);
-}
-
-#[tokio::test]
-async fn an_override_changes_only_what_it_names() {
-    let b = bench().await;
-    let ov = AlarmPolicyOverride {
-        cpu_temp: Some(ThresholdOverride {
-            warn: Some(70.0),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    b.core.update_host_alarm_override("rig-01", &ov).unwrap();
-    // A later change for the whole fleet still reaches this host.
-    b.policy(|p| p.cpu_temp.for_sec = 0);
-    assert_eq!(
-        b.run("rig-01", 10, cpu(72.0)).await,
-        [Change::Fired(Kind::CpuTemp, Warning)]
-    );
 }
 
 #[tokio::test]

@@ -7,9 +7,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router, middleware};
 use rust_embed::RustEmbed;
 use seebeck_protocol::{
-    AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertList, AlertState, AuthStatus,
-    BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
-    DiskList, EmailSettingsUpdate, EmailSettingsView, FleetSummary, GpuList, HostDetail, HostList,
+    AccessSettings, AlarmDefaults, AlertList, AlertState, AuthStatus, BootstrapAdminRequest,
+    ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest, DiskList, EmailSettingsUpdate,
+    EmailSettingsView, FleetSummary, GpuList, HostAlarms, HostAlarmsUpdate, HostDetail, HostList,
     LoginRequest, MetricHistoryResponse, MonitorHealth, MonitorSettingsView, NodeConfigEntry,
     NodeConfigUpsert, ProbeNodeRequest, ProbeNodeResponse, SilenceList, SilenceRecord,
     TelegramSettingsUpdate, TelegramSettingsView, UpdateUserRequest, UserList, UserView,
@@ -123,11 +123,7 @@ pub fn build_router(state: MonitorHttpState, enable_streamable_mcp: bool) -> Rou
         .route("/api/v1/silences", post(post_silence))
         .route("/api/v1/silences/{id}", delete(delete_silence))
         .route("/api/v1/settings/access", put(put_access_settings))
-        .route("/api/v1/settings/alarms", put(put_alarm_policy))
-        .route(
-            "/api/v1/settings/hosts/{host}/alarms",
-            put(put_host_override).delete(delete_host_override),
-        )
+        .route("/api/v1/settings/alarms", put(put_alarm_defaults))
         .route("/api/v1/settings/telegram", put(put_telegram_settings))
         .route("/api/v1/settings/telegram/test", post(post_telegram_test))
         .route("/api/v1/settings/email", put(put_email_settings))
@@ -135,6 +131,7 @@ pub fn build_router(state: MonitorHttpState, enable_streamable_mcp: bool) -> Rou
         .route("/api/v1/nodes", post(post_node))
         .route("/api/v1/nodes/probe", post(post_probe_node))
         .route("/api/v1/nodes/{id}", put(put_node).delete(delete_node))
+        .route("/api/v1/nodes/{id}/alarms", put(put_host_alarms))
         .route(
             "/api/v1/nodes/{id}/reset-baseline",
             post(post_reset_baseline),
@@ -593,34 +590,23 @@ async fn put_access_settings(
     Ok(Json(state.core.update_access_settings(&req)?))
 }
 
-async fn put_alarm_policy(
+async fn put_alarm_defaults(
     State(state): State<MonitorHttpState>,
     caller: SignedIn,
-    Body(req): Body<AlarmPolicy>,
-) -> Result<Json<AlarmPolicy>, ApiError> {
+    Body(req): Body<AlarmDefaults>,
+) -> Result<Json<AlarmDefaults>, ApiError> {
     caller.require(Permission::ManageAlarms)?;
-    Ok(Json(state.core.update_alarm_policy(&req)?))
+    Ok(Json(state.core.update_alarm_defaults(&req)?))
 }
 
-async fn put_host_override(
+async fn put_host_alarms(
     State(state): State<MonitorHttpState>,
     caller: SignedIn,
-    AxumPath(host): AxumPath<String>,
-    Body(req): Body<AlarmPolicyOverride>,
-) -> Result<StatusCode, ApiError> {
+    AxumPath(id): AxumPath<i64>,
+    Body(req): Body<HostAlarmsUpdate>,
+) -> Result<Json<HostAlarms>, ApiError> {
     caller.require(Permission::ManageAlarms)?;
-    state.core.update_host_alarm_override(&host, &req)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn delete_host_override(
-    State(state): State<MonitorHttpState>,
-    caller: SignedIn,
-    AxumPath(host): AxumPath<String>,
-) -> Result<StatusCode, ApiError> {
-    caller.require(Permission::ManageAlarms)?;
-    state.core.clear_host_alarm_override(&host)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(state.core.update_host_alarms(id, &req)?))
 }
 
 async fn put_telegram_settings(

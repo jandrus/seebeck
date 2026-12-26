@@ -64,14 +64,19 @@ async function open(browser, look, signIn = true) {
   return page;
 }
 
-/** Back to the usual waiting times, which demo.py has shortened. */
+/** Back to the usual waiting times, which demo.py has shortened, and own limits for one GPU. */
 const usualLimits = (page) => page.evaluate(async () => {
-  const { alarms } = await (await fetch("/api/v1/settings")).json();
-  alarms.gpu_temp.for_sec = 120;
-  alarms.disk_used_pct.for_sec = 60;
-  await fetch("/api/v1/settings/alarms", {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(alarms),
-  });
+  const { host_alarms } = await (await fetch("/api/v1/settings")).json();
+  for (const { node_id, host, revision, policy, devices } of host_alarms) {
+    policy.gpu_temp.for_sec = 120;
+    policy.disk_used_pct.for_sec = 60;
+    const hot = host === "atlas" ? devices.filter((d) => d.name.startsWith("GPU 1 ")) : [];
+    const own = { gpu_temp: { enabled: true, warn: 85, crit: 92, for_sec: 120 } };
+    await fetch(`/api/v1/nodes/${node_id}/alarms`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision, policy, devices: hot.map(({ id }) => ({ id, own })) }),
+    });
+  }
 });
 
 /** Waits until the menu counts this many alerts. */
@@ -150,6 +155,10 @@ async function tour(browser) {
   await click(page.locator("[data-live=hosts] tbody tr", { hasText: "atlas" }).locator("button, a").first());
   await page.waitForSelector("[data-live=gpuCharts] svg");
   await sleep(2400);
+  await click(page.locator(".kpi-card", { hasText: "Hottest GPU" }));
+  await sleep(2400);
+  await click(page.locator(".limits-dialog [data-do=cancel]"));
+  await sleep(500);
   await click(page.locator("[data-window='15m']"));
   await sleep(900);
   await glide(page, await topOf(page, GPUS), 900);
@@ -292,13 +301,17 @@ async function stills(browser) {
 async function limits(browser) {
   const wide = await open(browser, WIDE), small = await open(browser, PHONE);
   await usualLimits(wide);
-  for (const page of [wide, small]) {
-    await page.goto(`${SITE}/?view=settings`);
-    await page.waitForSelector("[name='disk_used_pct.for_sec']");
+  for (const [page, name] of [[wide, "limits"], [small, "limits-phone"]]) {
+    await page.goto(`${SITE}/?host=atlas`);
+    await page.locator(".kpi-card", { hasText: "Hottest GPU" }).click();
+    await page.locator(".dialog-body").evaluate((body) => {
+      body.scrollTo(0, 0);
+      // The page would show in the round corners.
+      for (const e of document.body.children) if (e.tagName !== "DIALOG") e.style.visibility = "hidden";
+    });
+    await page.mouse.move(0, 500);
+    await take(page.locator(".limits-dialog"), name);
   }
-  const first = (page) => page.locator("h3.part-title").first();
-  await between(wide, first(wide), wide.locator(".rule").nth(10), "limits", 14);
-  await between(small, first(small), small.locator(".rule").nth(2), "limits-phone", 8);
 }
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME });

@@ -127,7 +127,7 @@ fn every_earlier_database_learns_about_disks() {
         let version: u32 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4, "from {from}");
+        assert_eq!(version, crate::storage::CURRENT_VERSION, "from {from}");
         let (node, now) = (
             b.core.storage.list_nodes().unwrap()[0].config.id,
             b.core.now(),

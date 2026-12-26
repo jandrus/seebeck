@@ -8,7 +8,7 @@ use crate::auth::MIN_PASSWORD_CHARS;
 use crate::config::MonitorConfig;
 use crate::core::MonitorCore;
 use crate::privilege::become_state_owner;
-use crate::serve::{build_core, open_storage};
+use crate::serve::{build_core, open_beside_monitor};
 use crate::storage::StorageError;
 
 pub struct MonitorSetupOptions {
@@ -61,7 +61,7 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
 
     // The rest works on the database, which belongs to the service account.
     become_state_owner(&cfg.db_path)?;
-    let core = build_core(&cfg, open_storage(&cfg.db_path)?);
+    let core = build_core(&cfg, open_beside_monitor(&cfg.db_path)?);
 
     create_admin(&core, opts.admin_user, opts.admin_password, interactive).await?;
 

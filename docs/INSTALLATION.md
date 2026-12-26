@@ -220,9 +220,11 @@ To notice a dead machine, ask from another system, such as Nagios or an uptime c
 
 ## Upgrade from v0.1.0
 
-Upgrade the nodes and the monitor. The first start of the new monitor converts the database and keeps the old one next to it as `monitor.db.v1-backup`. If v0.1.0 left the database owned by root, run `sudo seebeck setup` once to repair that.
+Upgrade the nodes and the monitor, and restart both. The first start of the new monitor converts the database and keeps the old one next to it as `monitor.db.v1-backup`. If v0.1.0 left the database owned by root, run `sudo seebeck setup` once to repair that.
 
 You can upgrade the monitor first and the nodes later. Until a node is upgraded, the page says that its disks are not reported. An older monitor cannot open the converted database.
+
+**The copy of the old database.** Every version that changes the database makes such a copy, with the number of the old format in its name. It holds everything the old one did, also the Telegram token and the mailbox password, and only the monitor's service account can read it. You need it only to go back to the older version. Delete it once you are happy with the new one. If there is no room for a copy, the monitor converts the database without one and says so in its log.
 
 ## Settings files
 

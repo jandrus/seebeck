@@ -1,9 +1,8 @@
 use jiff::Timestamp;
 use seebeck_protocol::{
-    AccessSettings, AlarmPolicy, AlarmPolicyOverride, AlertEvent, AlertState,
-    BootstrapAdminRequest, ChangePasswordRequest, CreateSilenceRequest, CreateUserRequest,
-    HostAlarmOverride, MonitorProblem, NodeConfigEntry, NodeConfigUpsert, NodeSnapshot,
-    SilenceRecord, UpdateUserRequest, UserPermissions, UserRole, UserView,
+    AccessSettings, AlertEvent, AlertState, BootstrapAdminRequest, ChangePasswordRequest,
+    CreateSilenceRequest, CreateUserRequest, MonitorProblem, NodeConfigEntry, NodeConfigUpsert,
+    NodeSnapshot, SilenceRecord, UpdateUserRequest, UserPermissions, UserRole, UserView,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,6 +16,7 @@ use crate::auth::{Actor, hash_password, verify_password};
 use crate::commands::Hearing;
 use crate::delivery::Outboxes;
 use crate::email::Mailer;
+use crate::limits::LastValid;
 use crate::poller::NodeFetcher;
 use crate::rules::PollOutcome;
 use crate::storage::disks::NewScans;
@@ -76,8 +76,7 @@ pub struct MonitorCore {
     poll: Mutex<PollState>,
     pub(crate) delivery: Outboxes,
     pub hearing: Hearing,
-    /// Supplies any field of the stored policy that cannot be read.
-    last_valid_policy: Mutex<AlarmPolicy>,
+    pub(crate) last_valid: LastValid,
     /// Password hashing uses a lot of memory and CPU, so only a few run at once.
     hashing: Semaphore,
     /// Wakes the poll loop early, after a change that should show soon.
@@ -105,7 +104,7 @@ impl MonitorCore {
             poll: Mutex::default(),
             delivery: Outboxes::default(),
             hearing: Hearing::default(),
-            last_valid_policy: Mutex::new(AlarmPolicy::default()),
+            last_valid: LastValid::default(),
             hashing: Semaphore::new(2),
             poll_soon: Notify::new(),
         }
@@ -188,7 +187,7 @@ impl MonitorCore {
         }
 
         let nodes = self.storage.list_nodes()?;
-        let (policies, problems) = self.effective_policies(&nodes)?;
+        let (limits, problems) = self.limits(&nodes)?;
         for p in problems {
             warn!("{}", p.message);
         }
@@ -197,7 +196,7 @@ impl MonitorCore {
             &self.storage,
             &Cycle {
                 nodes: &nodes,
-                policies: &policies,
+                limits: &limits,
                 outcomes: &outcomes,
                 poll_interval_sec: self.options.poll_interval_sec,
                 audience: &audience,
@@ -308,67 +307,9 @@ impl MonitorCore {
                 ));
             }
         }
-        out.extend(self.effective_policies(&self.storage.list_nodes()?)?.1);
+        out.extend(self.limits(&self.storage.list_nodes()?)?.1);
         out.extend(self.delivery_problems()?);
         Ok(out)
-    }
-
-    /// The fleet-wide policy, with what could not be read from the database.
-    pub fn fleet_policy(&self) -> Result<(AlarmPolicy, Vec<String>), StorageError> {
-        let mut last_valid = self
-            .last_valid_policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let stored = self.storage.get_alarm_policy(&last_valid)?;
-        if stored.unreadable.is_empty() {
-            *last_valid = stored.policy.clone();
-        }
-        Ok((stored.policy, stored.unreadable))
-    }
-
-    /// The policy of each node after its overrides.
-    pub(crate) fn effective_policies(
-        &self,
-        nodes: &[NodeRuntime],
-    ) -> Result<(HashMap<i64, AlarmPolicy>, Vec<MonitorProblem>), StorageError> {
-        let (fleet, unreadable) = self.fleet_policy()?;
-        let mut problems = Vec::new();
-        if !unreadable.is_empty() {
-            problems.push(problem(
-                "policy_unreadable",
-                format!(
-                    "Some stored alarm settings cannot be read and use their last known or \
-                     default values: {}. Save the alarm settings again to fix this",
-                    unreadable.join("; ")
-                ),
-            ));
-        }
-        let mut overrides = HashMap::new();
-        for o in self.storage.list_node_overrides()? {
-            if let Some(e) = o.unreadable {
-                problems.push(problem(
-                    "override_unreadable",
-                    format!(
-                        "The alarm override for {} cannot be read, so it follows the fleet \
-                         settings: {e}",
-                        o.host
-                    ),
-                ));
-            }
-            overrides.insert(o.node_id, o.overrides);
-        }
-        let policies = nodes
-            .iter()
-            .map(|n| {
-                let id = n.config.id;
-                let policy = match overrides.get(&id) {
-                    Some(o) => fleet.with_override(o),
-                    None => fleet.clone(),
-                };
-                (id, policy)
-            })
-            .collect();
-        Ok((policies, problems))
     }
 
     pub fn prune_old_data(&self) -> Result<usize, StorageError> {
@@ -388,33 +329,6 @@ impl MonitorCore {
     ) -> Result<AccessSettings, StorageError> {
         self.storage.set_access_settings(access)?;
         Ok(access.clone())
-    }
-
-    pub fn update_alarm_policy(&self, policy: &AlarmPolicy) -> Result<AlarmPolicy, StorageError> {
-        self.storage.set_alarm_policy(policy)?;
-        self.poll_soon.notify_one();
-        Ok(policy.clone())
-    }
-
-    pub fn host_overrides(&self) -> Result<Vec<HostAlarmOverride>, StorageError> {
-        self.storage.list_host_overrides(&self.fleet_policy()?.0)
-    }
-
-    pub fn update_host_alarm_override(
-        &self,
-        host: &str,
-        overrides: &AlarmPolicyOverride,
-    ) -> Result<(), StorageError> {
-        self.storage
-            .set_host_override(host, overrides, self.now())?;
-        self.poll_soon.notify_one();
-        Ok(())
-    }
-
-    pub fn clear_host_alarm_override(&self, host: &str) -> Result<(), StorageError> {
-        self.storage.delete_host_override(host)?;
-        self.poll_soon.notify_one();
-        Ok(())
     }
 
     pub fn create_node(&self, req: &NodeConfigUpsert) -> Result<NodeConfigEntry, StorageError> {

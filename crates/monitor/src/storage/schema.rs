@@ -1,12 +1,15 @@
 use rusqlite::{Connection, Transaction, params};
-use seebeck_protocol::{AlarmPolicy, AlarmPolicyOverride, NodeSnapshot};
+use seebeck_protocol::{AlarmPolicy, NodeSnapshot};
 use std::collections::HashMap;
 use std::path::Path;
+use tracing::{info, warn};
 
-use super::StorageError;
+use super::limits::load_policy;
 use super::nodes::BaselineGpu;
+use super::{StorageError, differences};
+use crate::rules;
 
-pub const CURRENT_VERSION: u32 = 4;
+pub const CURRENT_VERSION: u32 = 5;
 
 /// Tables that did not change since version 1.
 const UNCHANGED: &str = "
@@ -206,10 +209,28 @@ CREATE TABLE nvme_samples (
 CREATE INDEX idx_nvme_samples_ts ON nvme_samples(ts);
 ";
 
-/// Brings the database to [`CURRENT_VERSION`]. A version 1 file on disk is copied to
-/// `<name>.v1-backup` first.
+/// Every machine has limits of its own, and so can its devices.
+const V5_CHANGES: &str = "
+-- Empty is not a policy, so a machine that is stored without its limits shows as a problem.
+ALTER TABLE nodes ADD COLUMN alarms_json TEXT NOT NULL DEFAULT '';
+-- Rules in which a device differs from its machine. They stay when the device is gone, and
+-- count again when it comes back.
+CREATE TABLE device_alarms (
+    node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    rules_json TEXT NOT NULL,
+    PRIMARY KEY (node_id, device_id)
+) WITHOUT ROWID;
+";
+
+pub fn version(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Brings the database to [`CURRENT_VERSION`]. An older file on disk is copied to
+/// `<name>.v4-backup` first, with the number of its version.
 pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), StorageError> {
-    let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let version = version(conn)?;
     match version {
         CURRENT_VERSION => return Ok(()),
         0..CURRENT_VERSION => {}
@@ -221,18 +242,14 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
         }
     }
 
-    if version == 1
+    if version > 0
         && let Some(path) = path
     {
-        let backup = super::with_suffix(path, ".v1-backup");
-        if !backup.exists() {
-            // Under another name until it is complete, so that a backup which was
-            // interrupted is never taken for a good one.
-            let part = super::with_suffix(path, ".v1-backup.part");
-            super::create_private(&part)?;
-            conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])?;
-            std::fs::File::open(&part)?.sync_all()?;
-            std::fs::rename(&part, &backup)?;
+        let file = super::with_suffix(path, &format!(".v{version}-backup"));
+        match back_up(conn, path, &file) {
+            Ok(()) => info!("the database as it was is in {}", file.display()),
+            // A monitor that does not start sends no alerts at all.
+            Err(e) => warn!("the database is upgraded without a copy of the old one: {e}"),
         }
     }
 
@@ -252,6 +269,10 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     if version < 4 {
         tx.execute_batch(V4_CHANGES)?;
     }
+    if version < 5 {
+        tx.execute_batch(V5_CHANGES)?;
+        upgrade_v4_limits(&tx)?;
+    }
     let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)
     })?;
@@ -264,6 +285,33 @@ pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<(), Storage
     tx.commit()?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
     Ok(())
+}
+
+/// Copies the database to `file`, which is complete or not changed at all.
+fn back_up(conn: &Connection, path: &Path, file: &Path) -> Result<(), StorageError> {
+    // The upgrade needs room as well.
+    let size = std::fs::metadata(path)?.len();
+    let disk = nix::sys::statvfs::statvfs(path).map_err(std::io::Error::from)?;
+    let free = disk.blocks_available() as u64 * disk.fragment_size() as u64;
+    if free < size.saturating_mul(2) {
+        return Err(StorageError::Validation(format!(
+            "it needs {}, and only {} is free",
+            rules::size(size),
+            rules::size(free)
+        )));
+    }
+    // Under another name until it is complete, so that a copy which was interrupted is
+    // never taken for a good one.
+    let part = super::with_suffix(file, ".part");
+    let copied = super::create_private(&part).and_then(|()| {
+        conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])?;
+        std::fs::File::open(&part)?.sync_all()?;
+        Ok(std::fs::rename(&part, file)?)
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    copied
 }
 
 fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
@@ -416,27 +464,55 @@ fn upgrade_v1(tx: &Transaction<'_>) -> Result<(), StorageError> {
 
 /// Version 1 stored a full copy of the policy for each host. Keep only what differs.
 fn upgrade_v1_overrides(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    let fleet = super::load_policy(tx, &AlarmPolicy::default())?.policy;
+    let fleet = load_policy(tx, &AlarmPolicy::default())?.policy;
     let mut stmt = tx.prepare(
         "SELECT n.id, o.policy_json, o.updated_at
          FROM host_overrides o JOIN nodes n ON n.name = o.host",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
-        let node_id: i64 = r.get(0)?;
         let host = AlarmPolicy::from_stored(&r.get::<_, String>(1)?, &fleet).policy;
-        let overrides = AlarmPolicyOverride::difference(&fleet, &host);
-        if !overrides.is_empty() {
+        if let Some(changes) = differences::difference(&fleet, &host) {
             tx.execute(
                 "INSERT INTO node_overrides (node_id, override_json, updated_at)
                  VALUES (?1, ?2, ?3)",
-                params![
-                    node_id,
-                    serde_json::to_string(&overrides)?,
-                    r.get::<_, String>(2)?
-                ],
+                params![r.get::<_, i64>(0)?, changes, r.get::<_, String>(2)?],
             )?;
         }
     }
+    Ok(())
+}
+
+/// Up to version 4 there was one policy for all machines, and what a machine did differently.
+/// Each machine now gets its own copy of the limits that it had until this moment.
+fn upgrade_v4_limits(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    let all = load_policy(tx, &AlarmPolicy::default())?.policy;
+    let mut stmt = tx.prepare(
+        "SELECT n.id, n.name, o.override_json
+         FROM nodes n LEFT JOIN node_overrides o ON o.node_id = n.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let (id, host): (i64, String) = (r.get(0)?, r.get(1)?);
+        let changes: Option<String> = r.get(2)?;
+        let policy = match changes.map(|c| differences::apply(&all, &c)) {
+            None => all.clone(),
+            Some(Ok(policy)) => policy,
+            Some(Err(_)) => {
+                warn!(
+                    "the own alert limits of {host} cannot be read. As before, it uses the \
+                     limits that all machines had"
+                );
+                all.clone()
+            }
+        };
+        tx.execute(
+            "UPDATE nodes SET alarms_json = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&policy)?, id],
+        )?;
+    }
+    drop(rows);
+    drop(stmt);
+    tx.execute_batch("DROP TABLE node_overrides")?;
     Ok(())
 }

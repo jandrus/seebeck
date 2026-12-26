@@ -355,7 +355,7 @@ async fn settings_are_shown_only_to_those_who_manage_them() {
         let public = web.get(path).await;
         assert_eq!(public.status, StatusCode::OK);
         assert!(!public.text.contains(":9110"), "{path}");
-        assert!(!public.text.contains("effective_policy"), "{path}");
+        assert!(!public.text.contains("\"alarms\""), "{path}");
         assert!(admin.get(path).await.text.contains(":9110"), "{path}");
     }
 }
@@ -379,12 +379,12 @@ async fn every_write_needs_its_own_permission() {
         (
             Method::PUT,
             "/api/v1/settings/alarms",
-            json!(AlarmPolicy::default()),
+            json!(b.core.alarm_defaults().unwrap()),
         ),
         (
             Method::PUT,
-            "/api/v1/settings/hosts/rig-01/alarms",
-            json!({}),
+            "/api/v1/nodes/1/alarms",
+            json!({ "revision": "", "policy": AlarmPolicy::default() }),
         ),
         (
             Method::PUT,

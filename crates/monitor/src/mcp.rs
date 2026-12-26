@@ -160,7 +160,8 @@ fn default_sections() -> Vec<Section> {
 struct InspectHostArgs {
     /// Host name from get_fleet_summary.
     host: String,
-    /// Parts to include. `policy` is the alarm policy in effect for this host.
+    /// Parts to include. `policy` is the alert limits of this host, and of the devices that
+    /// differ from it.
     #[serde(default = "default_sections")]
     sections: Vec<Section>,
 }
@@ -611,7 +612,7 @@ fn inspection(d: HostDetail, sections: &[Section]) -> HostInspection {
         filesystems,
         nvme,
         alerts: has(Section::Alerts).then_some(d.active_alerts),
-        policy: d.effective_policy.filter(|_| has(Section::Policy)),
+        policy: d.alarms.filter(|_| has(Section::Policy)),
     }
 }
 

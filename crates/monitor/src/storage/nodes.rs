@@ -1,15 +1,11 @@
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use seebeck_protocol::{
-    AlarmPolicy, AlarmPolicyOverride, GpuMetrics, HostAlarmOverride, NodeConfigEntry,
-    NodeConfigUpsert, NodeSnapshot,
-};
+use seebeck_protocol::{AlarmPolicy, GpuMetrics, NodeConfigEntry, NodeConfigUpsert, NodeSnapshot};
 use serde::{Deserialize, Serialize};
 
 use super::disks::{self, KnownDisk, NewScans};
-use super::{
-    Result, Storage, StorageError, db_time, is_unique_violation, load_policy, opt_dt, parse_dt,
-};
+use super::limits::{load_policy, move_rules};
+use super::{Result, Storage, StorageError, db_time, is_unique_violation, opt_dt, parse_dt};
 
 /// A GPU this host has had. It counts as missing until the baseline is reset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +54,10 @@ pub fn gpu_id(gpu: &GpuMetrics, baseline: &[BaselineGpu]) -> String {
     gpu.stable_id()
 }
 
-/// Adds the GPUs in `gpus` to the baseline.
-fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) {
+/// Adds the GPUs in `gpus` to the baseline. Returns the ids that turned out to be another
+/// name for one of them, each with the id that it has now.
+fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) -> Vec<(String, String)> {
+    let mut renamed = Vec::new();
     for gpu in gpus {
         let id = gpu_id(gpu, baseline);
         // The card was first seen without its UUID and now has one.
@@ -67,7 +65,13 @@ fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) {
             // Nodes of version 0.1.0 made up an id from the address in that case.
             if let Some(pci) = &gpu.pci_bus_id {
                 let provisional = [format!("pci:{pci}"), format!("amd-{pci}")];
-                baseline.retain(|b| b.id == id || !provisional.contains(&b.id));
+                baseline.retain(|b| {
+                    let same = b.id != id && provisional.contains(&b.id);
+                    if same {
+                        renamed.push((b.id.clone(), id.clone()));
+                    }
+                    !same
+                });
             }
         }
         match baseline.iter_mut().find(|b| b.id == id) {
@@ -81,6 +85,7 @@ fn extend_baseline(baseline: &mut Vec<BaselineGpu>, gpus: &[GpuMetrics]) {
             }),
         }
     }
+    renamed
 }
 
 /// What a successful poll has brought.
@@ -117,21 +122,26 @@ const CONFIG_COLUMNS: &str =
 impl Storage {
     pub fn create_node(&self, req: &NodeConfigUpsert, now: Timestamp) -> Result<NodeConfigEntry> {
         let node = ValidNode::try_from(req)?;
-        let conn = self.conn();
-        conn.execute(
-            "INSERT INTO nodes (name, url, enabled, tags_json, poll_interval_sec, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![
-                node.name,
-                node.url,
-                req.enabled,
-                serde_json::to_string(&req.tags)?,
-                req.poll_interval_sec,
-                db_time(now),
-            ],
-        )
-        .map_err(|e| node.name_conflict(e))?;
-        config_by_id(&conn, conn.last_insert_rowid())
+        self.transaction(|tx| {
+            // Its own copy. Later changes to the defaults do not reach it.
+            let limits = load_policy(tx, &AlarmPolicy::default())?.policy;
+            tx.execute(
+                "INSERT INTO nodes (name, url, enabled, tags_json, poll_interval_sec, created_at,
+                                    updated_at, alarms_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                params![
+                    node.name,
+                    node.url,
+                    req.enabled,
+                    serde_json::to_string(&req.tags)?,
+                    req.poll_interval_sec,
+                    db_time(now),
+                    serde_json::to_string(&limits)?,
+                ],
+            )
+            .map_err(|e| node.name_conflict(e))?;
+            config_by_id(tx, tx.last_insert_rowid())
+        })
     }
 
     pub fn update_node(
@@ -190,20 +200,7 @@ impl Storage {
     }
 
     pub fn list_nodes(&self) -> Result<Vec<NodeRuntime>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {CONFIG_COLUMNS}, baseline_gpus_json, baseline_has_cpu_temp, last_seen_at,
-                    last_latency_ms, consecutive_failures, first_failure_at, last_error,
-                    latest_snapshot_json, advanced_at, clock_skew_sec
-             FROM nodes ORDER BY name"
-        ))?;
-        let rows = stmt.query_map([], map_runtime)?;
-        let mut nodes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut disks = disks::list(&conn, None)?;
-        for node in &mut nodes {
-            node.disks = disks.remove(&node.config.id).unwrap_or_default();
-        }
-        Ok(nodes)
+        load(&self.conn(), None)
     }
 
     /// Records a successful poll in one transaction, and returns what was new in it.
@@ -255,7 +252,9 @@ impl Storage {
 
             let mut baseline: Vec<BaselineGpu> =
                 serde_json::from_str(&baseline_json).unwrap_or_default();
-            extend_baseline(&mut baseline, &snap.gpus);
+            for (old, new) in extend_baseline(&mut baseline, &snap.gpus) {
+                move_rules(tx, node_id, &old, &new)?;
+            }
             tx.execute(
                 "UPDATE nodes SET
                     baseline_gpus_json = ?1,
@@ -295,22 +294,16 @@ impl Storage {
     /// Accepts the hardware the host has now as its full set.
     pub fn reset_node_baseline(&self, node_id: i64) -> Result<()> {
         self.transaction(|tx| {
-            let snapshot: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT latest_snapshot_json FROM nodes WHERE id = ?1",
-                    params![node_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(snapshot) = snapshot else {
+            let Some(node) = load(tx, Some(node_id))?.pop() else {
                 return Err(StorageError::NotFound(format!("node id {node_id}")));
             };
-            let snapshot: Option<NodeSnapshot> =
-                snapshot.and_then(|j| serde_json::from_str(&j).ok());
             let mut baseline = Vec::new();
             let mut has_cpu_temp = false;
-            if let Some(s) = &snapshot {
-                extend_baseline(&mut baseline, &s.gpus);
+            if let Some(s) = &node.latest_snapshot {
+                // A card that could not give its UUID just now is still the same card.
+                let present: Vec<String> = s.gpus.iter().map(|g| node.gpu_id(g)).collect();
+                baseline.clone_from(&node.baseline_gpus);
+                baseline.retain(|b| present.contains(&b.id));
                 has_cpu_temp = s.cpu.temp_c.is_some();
                 disks::accept(tx, node_id, s)?;
             }
@@ -322,96 +315,23 @@ impl Storage {
             Ok(())
         })
     }
-
-    // ---------- Per-host alarm overrides ----------
-
-    pub fn list_node_overrides(&self) -> Result<Vec<NodeOverride>> {
-        list_overrides(&self.conn())
-    }
-
-    pub fn list_host_overrides(&self, fleet: &AlarmPolicy) -> Result<Vec<HostAlarmOverride>> {
-        Ok(self
-            .list_node_overrides()?
-            .into_iter()
-            .map(|o| HostAlarmOverride {
-                effective: fleet.with_override(&o.overrides),
-                host: o.host,
-                overrides: o.overrides,
-            })
-            .collect())
-    }
-
-    pub fn set_host_override(
-        &self,
-        host: &str,
-        overrides: &AlarmPolicyOverride,
-        now: Timestamp,
-    ) -> Result<()> {
-        self.transaction(|tx| {
-            let node_id = node_id_by_name(tx, host)?;
-            load_policy(tx, &AlarmPolicy::default())?
-                .policy
-                .with_override(overrides)
-                .validate()
-                .map_err(StorageError::Validation)?;
-            if overrides.is_empty() {
-                tx.execute(
-                    "DELETE FROM node_overrides WHERE node_id = ?1",
-                    params![node_id],
-                )?;
-                return Ok(());
-            }
-            tx.execute(
-                "INSERT INTO node_overrides (node_id, override_json, updated_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(node_id) DO UPDATE SET override_json = excluded.override_json,
-                                                    updated_at = excluded.updated_at",
-                params![node_id, serde_json::to_string(overrides)?, db_time(now)],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn delete_host_override(&self, host: &str) -> Result<()> {
-        self.transaction(|tx| {
-            let node_id = node_id_by_name(tx, host)?;
-            tx.execute(
-                "DELETE FROM node_overrides WHERE node_id = ?1",
-                params![node_id],
-            )?;
-            Ok(())
-        })
-    }
 }
 
-pub struct NodeOverride {
-    pub node_id: i64,
-    pub host: String,
-    pub overrides: AlarmPolicyOverride,
-    /// Set when the stored override could not be read, and the fleet policy applies.
-    pub unreadable: Option<String>,
-}
-
-pub fn list_overrides(conn: &Connection) -> Result<Vec<NodeOverride>> {
-    let mut stmt = conn.prepare(
-        "SELECT o.node_id, n.name, o.override_json
-         FROM node_overrides o JOIN nodes n ON n.id = o.node_id ORDER BY n.name",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut out = Vec::new();
-    while let Some(r) = rows.next()? {
-        let (overrides, unreadable) = match serde_json::from_str(&r.get::<_, String>(2)?) {
-            Ok(o) => (o, None),
-            Err(e) => (AlarmPolicyOverride::default(), Some(e.to_string())),
-        };
-        out.push(NodeOverride {
-            node_id: r.get(0)?,
-            host: r.get(1)?,
-            overrides,
-            unreadable,
-        });
+/// One machine, or all of them by name.
+pub fn load(conn: &Connection, node_id: Option<i64>) -> Result<Vec<NodeRuntime>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {CONFIG_COLUMNS}, baseline_gpus_json, baseline_has_cpu_temp, last_seen_at,
+                last_latency_ms, consecutive_failures, first_failure_at, last_error,
+                latest_snapshot_json, advanced_at, clock_skew_sec
+         FROM nodes WHERE ?1 IS NULL OR id = ?1 ORDER BY name"
+    ))?;
+    let rows = stmt.query_map([node_id], map_runtime)?;
+    let mut nodes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut disks = disks::list(conn, node_id)?;
+    for node in &mut nodes {
+        node.disks = disks.remove(&node.config.id).unwrap_or_default();
     }
-    Ok(out)
+    Ok(nodes)
 }
 
 pub fn node_id_by_name(conn: &Connection, name: &str) -> Result<i64> {

@@ -25,7 +25,7 @@ fn quick() -> Bench {
 }
 
 /// A disk at /data of this size with so much free, both in GiB.
-fn sized(size: f64, free: f64) -> Filesystem {
+pub fn sized(size: f64, free: f64) -> Filesystem {
     let used = size - free;
     Filesystem {
         total_bytes: Some((size * GIB) as u64),
@@ -619,9 +619,11 @@ async fn disk_alerts_can_be_silenced_and_are_repeated() {
 async fn one_host_can_have_its_own_disk_limits() {
     let b = quick();
     b.add("rig-02");
-    let own = r#"{"disk_used_pct": {"warn": 50.0}, "disk_free_warn_gib": 900}"#;
-    let own = serde_json::from_str(own).unwrap();
-    b.core.update_host_alarm_override("rig-02", &own).unwrap();
+    b.limit("rig-02", |u| {
+        u.policy.disk_used_pct.warn = 50.0;
+        u.policy.disk_free_warn_gib = 900;
+    })
+    .unwrap();
     for host in ["rig-01", "rig-02"] {
         b.report(host, with(data(60.0)));
     }

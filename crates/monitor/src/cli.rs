@@ -13,7 +13,7 @@ use crate::config::{DEFAULT_MONITOR_CONFIG_PATH, MonitorConfig};
 use crate::core::MonitorCore;
 use crate::mcp::{self, disks_text, host_text, label, number, summary_text};
 use crate::privilege::become_state_owner;
-use crate::serve::{self, build_core, open_storage};
+use crate::serve::{self, build_core, open_beside_monitor};
 use crate::setup::{self, prompt_new_password, read_secret};
 use crate::storage::StorageError;
 
@@ -595,7 +595,7 @@ pub async fn run(cli: Cli) -> CliResult {
 fn open_existing(cfg: &MonitorConfig) -> Result<MonitorCore, String> {
     become_state_owner(&cfg.db_path)?;
     match cfg.db_path.try_exists() {
-        Ok(true) => Ok(build_core(cfg, open_storage(&cfg.db_path)?)),
+        Ok(true) => Ok(build_core(cfg, open_beside_monitor(&cfg.db_path)?)),
         Ok(false) => Err(format!(
             "there is no database at {}. Run `sudo seebeck setup` first",
             cfg.db_path.display()

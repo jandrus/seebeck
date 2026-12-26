@@ -200,9 +200,10 @@ def shorten_waits() -> None:
             return json.load(answer)
 
     call("POST", "auth/login", dict(username="admin", password=PASSWORD))
-    alarms = call("GET", "settings")["alarms"]
-    alarms["gpu_temp"]["for_sec"] = alarms["disk_used_pct"]["for_sec"] = 2
-    call("PUT", "settings/alarms", alarms)
+    for machine in call("GET", "settings")["host_alarms"]:
+        policy = machine["policy"]
+        policy["gpu_temp"]["for_sec"] = policy["disk_used_pct"]["for_sec"] = 2
+        call("PUT", f"nodes/{machine['node_id']}/alarms", dict(revision=machine["revision"], policy=policy))
 
 
 def main() -> int:

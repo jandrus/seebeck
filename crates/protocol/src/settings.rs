@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::DateTime;
 
-use crate::{AlarmPolicy, HostAlarmOverride, NodeSnapshot};
+use crate::{AlarmDefaults, HostAlarms, NodeSnapshot};
 
 /// Redacted view of Telegram settings. Never contains the raw bot token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -167,7 +167,7 @@ pub struct MonitorSettingsView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<AccessSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub alarms: Option<AlarmPolicy>,
+    pub alarms: Option<AlarmDefaults>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telegram: Option<TelegramSettingsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,7 +175,7 @@ pub struct MonitorSettingsView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<NodeConfigEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_overrides: Option<Vec<HostAlarmOverride>>,
+    pub host_alarms: Option<Vec<HostAlarms>>,
 }
 
 pub fn redact_secret_hint(secret: &str) -> Option<String> {

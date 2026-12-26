@@ -95,7 +95,6 @@ fn a_version_3_database_keeps_everything() {
     };
     for (table, rows) in [
         ("nodes", 1),
-        ("node_overrides", 1),
         ("host_samples", 1),
         ("gpu_samples", 1),
         ("alerts", 2),
@@ -244,20 +243,6 @@ fn a_series_summarises_every_sample_and_leaves_out_empty_buckets() {
 }
 
 #[test]
-fn a_v1_override_keeps_only_what_differs() {
-    let (_dir, path) = v1_database();
-    let storage = Storage::open(&path).unwrap();
-    let fleet = storage.get_alarm_policy(&AlarmPolicy::default()).unwrap();
-    assert_eq!(fleet.unreadable, Vec::<String>::new());
-    assert_eq!(fleet.policy.cpu_temp.warn, 60.0);
-    let overrides = storage.list_host_overrides(&fleet.policy).unwrap();
-    assert_eq!(overrides.len(), 1, "the one of a deleted host is gone");
-    assert_eq!(overrides[0].effective.cpu_temp.warn, 55.0);
-    let stored = serde_json::to_value(&overrides[0].overrides).unwrap();
-    assert_eq!(stored, serde_json::json!({ "cpu_temp": { "warn": 55.0 } }));
-}
-
-#[test]
 fn v1_gpu_history_is_attached_to_the_card_at_that_position() {
     let (_dir, path) = v1_database();
     let storage = Storage::open(&path).unwrap();
@@ -352,9 +337,8 @@ async fn renaming_a_node_keeps_everything_and_deleting_removes_it() {
     let id = b.add("rig-01");
     b.policy(|p| p.cpu_temp.for_sec = 0);
     b.run("rig-01", 20, |s| s.cpu.temp_c = Some(99.0)).await;
-    let ov: AlarmPolicyOverride =
-        serde_json::from_value(serde_json::json!({ "cpu_temp": { "warn": 70.0 } })).unwrap();
-    b.core.update_host_alarm_override("rig-01", &ov).unwrap();
+    b.limit("rig-01", |u| u.policy.cpu_temp.warn = 70.0)
+        .unwrap();
     let silence = CreateSilenceRequest {
         host: Some("rig-01".into()),
         kind: None,
@@ -367,7 +351,7 @@ async fn renaming_a_node_keeps_everything_and_deleting_removes_it() {
     renamed.name = "lab-01".into();
     b.core.update_node(id, &renamed).unwrap();
     let detail = b.core.inspect_host("lab-01", ReadScope::LOCAL).unwrap();
-    assert_eq!(detail.effective_policy.unwrap().cpu_temp.warn, 70.0);
+    assert_eq!(detail.alarms.unwrap().policy.cpu_temp.warn, 70.0);
     assert_eq!(detail.active_alerts[0].host, "lab-01");
     assert!(detail.active_alerts[0].silenced);
     let history = b
@@ -380,7 +364,7 @@ async fn renaming_a_node_keeps_everything_and_deleting_removes_it() {
     b.add("lab-01");
     let detail = b.core.inspect_host("lab-01", ReadScope::LOCAL).unwrap();
     assert_eq!(detail.active_alerts, []);
-    assert_ne!(detail.effective_policy.unwrap().cpu_temp.warn, 70.0);
+    assert_ne!(detail.alarms.unwrap().policy.cpu_temp.warn, 70.0);
     assert_eq!(b.core.list_silences().unwrap(), []);
 }
 
@@ -404,20 +388,11 @@ fn a_name_can_be_used_once() {
 fn invalid_settings_are_refused() {
     let b = Bench::new();
     b.add("rig-01");
-    let mut policy = AlarmPolicy::default();
-    policy.cpu_temp.warn = 100.0;
-    policy.cpu_temp.crit = 90.0;
-    assert!(b.core.update_alarm_policy(&policy).is_err());
-
-    let ov: AlarmPolicyOverride =
-        serde_json::from_value(serde_json::json!({ "cpu_temp": { "crit": 90.0 } })).unwrap();
-    b.core.update_host_alarm_override("rig-01", &ov).unwrap();
-    // Fine for the fleet, but it would put this host's warning above its critical level.
-    let mut policy = AlarmPolicy::default();
-    policy.cpu_temp.warn = 92.0;
-    policy.cpu_temp.crit = 95.0;
-    let e = b.core.update_alarm_policy(&policy).unwrap_err().to_string();
-    assert!(e.contains("rig-01"), "{e}");
+    let mut defaults = b.core.alarm_defaults().unwrap();
+    (defaults.policy.cpu_temp.warn, defaults.policy.cpu_temp.crit) = (100.0, 90.0);
+    assert!(b.core.update_alarm_defaults(&defaults).is_err());
+    let wrong = b.limit("rig-01", |u| u.policy.cpu_temp.warn = 100.0);
+    assert!(wrong.is_err());
 
     for bad in ["", "a/b", "x?y"] {
         assert!(b.core.create_node(&node(bad)).is_err(), "{bad}");
@@ -535,10 +510,6 @@ async fn every_time_in_the_database_has_that_form() {
     b.core.create_silence(&silence, "root").unwrap();
     b.add("rig-01");
     b.add("rig-02");
-    let limits = serde_json::from_str(r#"{"memory_usage_pct": {"warn": 70.0}}"#).unwrap();
-    b.core
-        .update_host_alarm_override("rig-01", &limits)
-        .unwrap();
     b.report("rig-01", |_| {});
     b.fail("rig-02");
     b.run("rig-01", 10, |s| s.cpu.temp_c = Some(99.0)).await;

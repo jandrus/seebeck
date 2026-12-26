@@ -5,7 +5,10 @@ import { fullest, fullness, shortened, size } from "../disks";
 import { html, type Html } from "../dom";
 import { hostChoice, periodChoice } from "../filters";
 import { count, duration, gib, isReporting, readingAge, statusPill } from "../format";
-import { CHARTS, drawSlots, hasSource, loadChart, newSlot, type Slot } from "../history";
+import { CHARTS, drawSlots, hasSource, loadChart, newSlot, rulesOf, type Slot } from "../history";
+import { allLimitsButton, cardLimits, chartLimits } from "../limit-views";
+import { severity } from "../lookup";
+import { ruleOf } from "../policy";
 import type { AlertEvent, HostDetail, HostRollup } from "../protocol.gen";
 import {
   alarmList,
@@ -16,7 +19,6 @@ import {
   gpuName,
   gpuTable,
   notKnown,
-  severity,
   visibleDisks,
   visibleGpus,
 } from "../readings";
@@ -67,7 +69,7 @@ const allSlots = () => (Object.keys(PARTS) as (keyof typeof PARTS)[]).flatMap(sl
 
 const charts = (part: keyof typeof PARTS) => (): Html => html`${slotsOf(part).map(
   (slot) => html`<section class="panel">
-    <div class="panel-header"><h3 class="panel-title">${CHARTS[slot.chosen].label}</h3></div>
+    <div class="panel-header"><h3 class="panel-title">${CHARTS[slot.chosen].label}</h3>${chartLimits(state.host!, rulesOf(slot.chosen))}</div>
     ${chartHolder(slot.id)}
   </section>`
 )}`;
@@ -77,7 +79,7 @@ function filters(): Html {
     ${hostChoice()}
     ${periodChoice()}
     <span class="note">Readings are kept for ${count(state.historyDays, "day")}.</span>
-  </div></div>`;
+  </div>${allLimitsButton(state.host!)}</div>`;
 }
 
 function cards(): Html {
@@ -88,6 +90,7 @@ function cards(): Html {
   const none = "No current reading";
   const value = (v: number | null | undefined, text: (v: number) => string) => (live && v != null ? text(v) : "—");
   const at = (kind: Parameters<typeof severity>[1], v?: number | null) => (live ? severity(host.host, kind, v) : null);
+  const limits = (rule: string, device?: string) => cardLimits(host.host, ruleOf(rule), device);
 
   const gpu = visibleGpus()
     .filter((g) => live && g.temp_c != null)
@@ -102,31 +105,41 @@ function cards(): Html {
       "CPU temperature",
       at("cpu_temp", host.cpu_temp_c),
       value(host.cpu_temp_c, (v) => `${v.toFixed(1)} °C`),
-      live && host.cpu_temp_c != null ? host.cpu_model ?? "" : none
+      live && host.cpu_temp_c != null ? host.cpu_model ?? "" : none,
+      false,
+      limits("cpu_temp")
     )}
     ${card(
       "CPU use",
       at("cpu_usage", host.cpu_pct),
       value(host.cpu_pct, (v) => `${v.toFixed(0)}%`),
-      live && snapshot ? count(snapshot.cpu.logical_cores, "thread") : none
+      live && snapshot ? count(snapshot.cpu.logical_cores, "thread") : none,
+      false,
+      limits("cpu_usage_pct")
     )}
     ${card(
       "Memory",
       at("memory_usage", host.mem_pct),
       value(host.mem_pct, (v) => `${v.toFixed(0)}%`),
-      (live && amount(host.mem_used_bytes, host.mem_total_bytes)) || none
+      (live && amount(host.mem_used_bytes, host.mem_total_bytes)) || none,
+      false,
+      limits("memory_usage_pct")
     )}
     ${card(
       "Hottest GPU",
-      gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpuName(gpu)),
+      gpu && severity(gpu.host, "gpu_temp", gpu.temp_c, gpu.gpu_id),
       gpu ? `${gpu.temp_c!.toFixed(1)} °C` : "—",
-      gpu ? gpuName(gpu) : host.gpu_count ? none : "No GPUs"
+      gpu ? gpuName(gpu) : host.gpu_count ? none : "No GPUs",
+      false,
+      host.gpu_count > 0 && limits("gpu_temp", gpu?.gpu_id)
     )}
     ${card(
       "Fullest disk",
       disk?.level,
       disk ? fullness(disk.disk.used_pct!) : "—",
-      disk ? `${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : none
+      disk ? `${shortened(disk.disk.path, 18)} · ${size(disk.disk.free_bytes ?? 0)} free` : none,
+      false,
+      limits("disk_space", disk?.disk.id)
     )}
     ${card("Active alerts", worst, String(counts.critical + counts.warning), tallyText(counts) || "None muted")}
   </section>`;
