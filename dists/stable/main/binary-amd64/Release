@@ -1,0 +1,6 @@
+Archive: stable
+Component: main
+Origin: Seebeck
+Label: Seebeck
+Architecture: amd64
+Description: Seebeck for Debian and Ubuntu

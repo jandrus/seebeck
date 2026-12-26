@@ -1,0 +1,14 @@
+Types: deb
+URIs: https://jandrus.github.io/seebeck
+Suites: stable
+Components: main
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ .
+ mDMEay+z5RYJKwYBBAHaRw8BAQdAgLt2HVXkfS9PAl0aTsXVWyW9M0+enkmukmEi
+ YM1yxae0EFNlZWJlY2sgcGFja2FnZXOIkAQTFgoAOBYhBNsUJWy8ut/M+zNvanTf
+ YNrRZc8+BQJrL7PlAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEHTfYNrR
+ Zc8+XiMA/1QVvAYmMYOT4Xrvhf6frHuNTlAe0424sFSVhuFwdFA+AP0cg75wTag2
+ 32plcdnOTFBLzMses/F9hkrYjvheQgQ/BQ==
+ =gckZ
+ -----END PGP PUBLIC KEY BLOCK-----
