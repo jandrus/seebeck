@@ -5,7 +5,7 @@ Seebeck is two programs. The **node** runs on every machine you want to watch. T
 | System | How | Tested on |
 |---|---|---|
 | [Arch Linux, CachyOS](#arch-linux-and-cachyos) | AUR | Arch Linux |
-| [Debian, Ubuntu](#debian-and-ubuntu) | APT repository | Debian 12 and 13, Ubuntu 24.04 and 26.04 |
+| [Debian, Ubuntu](#debian-and-ubuntu) | APT repository | Debian 11 to 13, Ubuntu 20.04, 22.04, 24.04 and 26.04 |
 | [NixOS](#nixos) | flake or module | NixOS 26.11 |
 | [Any other Linux with systemd](#any-other-linux) | build it yourself | Ubuntu 24.04 |
 
