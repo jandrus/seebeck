@@ -63,10 +63,16 @@ fn facts(a: &AnomalyItem, over: bool) -> Option<(Vec<String>, Option<String>)> {
         let value = format!("{}{unit}", number(a.value?));
         Some(reading(&what, &value, &limit, over))
     };
+    let idle = |what: String| -> Option<String> {
+        let limit = format!("idle below{NBSP}{}%", number(a.threshold?));
+        let value = format!("{}%", number(a.value?));
+        Some(reading(&what, &value, &limit, over))
+    };
     let celsius = format!("{NBSP}°C");
     let (line, more) = match a.kind {
         Kind::CpuTemp => (level("CPU temperature".into(), &celsius)?, vec![cpu()]),
         Kind::CpuUsage => (level("CPU use".into(), "%")?, vec![cpu()]),
+        Kind::CpuUsageIdle => (idle("CPU use".into())?, vec![cpu()]),
         Kind::MemoryUsage => (level("Memory use".into(), "%")?, vec![]),
         Kind::GpuTemp => (
             level(format!("{} temperature", text(name)), &celsius)?,
@@ -78,12 +84,7 @@ fn facts(a: &AnomalyItem, over: bool) -> Option<(Vec<String>, Option<String>)> {
         ),
         Kind::GpuUsageHigh => (level(format!("{} use", text(name)), "%")?, vec![model]),
         Kind::GpuVramUsage => (level(format!("{} VRAM use", text(name)), "%")?, vec![model]),
-        Kind::GpuUsageIdle => {
-            let value = format!("{}%", number(a.value?));
-            let limit = format!("idle below{NBSP}{}%", number(a.threshold?));
-            let what = format!("{} use", text(name));
-            (reading(&what, &value, &limit, over), vec![model])
-        }
+        Kind::GpuUsageIdle => (idle(format!("{} use", text(name)))?, vec![model]),
         Kind::NvmeTemp => (
             level(format!("NVMe {} temperature", text(name)), &celsius)?,
             vec![model],

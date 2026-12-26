@@ -94,5 +94,12 @@
     { "limits": { "below": 5 }, "value": 5, "level": "warning" },
     { "limits": { "below": 4 }, "value": 5, "level": null },
     { "limits": { "enabled": false, "below": 5 }, "value": 1, "level": null }
+  ] },
+  { "what": "a CPU is idle at its limit and below, without a margin", "rule": "cpu_usage_idle", "steps": [
+    { "limits": { "below": 5 }, "value": 5.1, "level": null },
+    { "limits": { "below": 5 }, "value": 5, "level": "warning" },
+    { "limits": { "below": 4 }, "value": 5, "level": null },
+    { "limits": { "below": 0 }, "value": 0, "level": "warning" },
+    { "limits": { "enabled": false, "below": 5 }, "value": 0, "level": null }
   ] }
 ]

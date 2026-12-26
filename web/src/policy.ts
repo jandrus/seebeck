@@ -55,6 +55,7 @@ const levels = (unit: string, min: number, max: number): Field[] => [
 ];
 const DEGREES = levels("°C", 0, 150);
 const PERCENT = levels("%", 0, 100);
+const IDLE = [decimal("below", "Below (%)", 0, 100), lasting(7 * DAY)];
 /** Leaves room on both sides, so that an alert can always begin and end. */
 const DISK_PERCENT = levels("%", 1, 99);
 const pairAt = (key: string) => ({
@@ -68,7 +69,17 @@ export const RULES: Rule[] = [
   { id: "cpu_temp", group: "load", title: "CPU temperature", kinds: ["cpu_temp"], unit: "°C", fields: DEGREES, places: pairAt("cpu_temp") },
   { id: "gpu_temp", group: "load", title: "GPU temperature", short: "GPU", kinds: ["gpu_temp"], unit: "°C", device: "gpu", fields: DEGREES, places: pairAt("gpu_temp") },
   { id: "gpu_hotspot_temp", group: "load", title: "AMD GPU hotspot", short: "Hotspot", kinds: ["gpu_hotspot_temp"], unit: "°C", device: "gpu", fields: DEGREES, places: pairAt("gpu_hotspot_temp") },
-  { id: "cpu_usage_pct", group: "load", title: "CPU use", kinds: ["cpu_usage"], unit: "%", fields: PERCENT, places: pairAt("cpu_usage_pct") },
+  { id: "cpu_usage_pct", group: "load", title: "CPU use", short: "High", kinds: ["cpu_usage"], unit: "%", fields: PERCENT, places: pairAt("cpu_usage_pct") },
+  {
+    id: "cpu_usage_idle",
+    group: "load",
+    title: "CPU unexpectedly idle",
+    short: "Idle",
+    kinds: ["cpu_usage_idle"],
+    unit: "%",
+    fields: IDLE,
+    places: { enabled: "cpu_usage_idle.enabled", below: "cpu_usage_idle.below_pct", for_sec: "cpu_usage_idle.for_sec" },
+  },
   { id: "memory_usage_pct", group: "load", title: "Memory use", kinds: ["memory_usage"], unit: "%", fields: PERCENT, places: pairAt("memory_usage_pct") },
   { id: "gpu_vram_pct", group: "load", title: "GPU VRAM use", kinds: ["gpu_vram_usage"], unit: "%", device: "gpu", fields: PERCENT, places: pairAt("gpu_vram_pct") },
   { id: "gpu_usage_high_pct", group: "load", title: "GPU use high", short: "High", kinds: ["gpu_usage_high"], unit: "%", device: "gpu", fields: PERCENT, places: pairAt("gpu_usage_high_pct") },
@@ -80,7 +91,7 @@ export const RULES: Rule[] = [
     kinds: ["gpu_usage_idle"],
     unit: "%",
     device: "gpu",
-    fields: [decimal("below", "Below (%)", 0, 100), lasting(7 * DAY)],
+    fields: IDLE,
     places: { enabled: "gpu_usage_idle_enabled", below: "gpu_usage_idle_below_pct", for_sec: "gpu_usage_idle_for_sec" },
     ownPlaces: { enabled: "gpu_usage_idle.enabled", below: "gpu_usage_idle.below_pct", for_sec: "gpu_usage_idle.for_sec" },
   },
@@ -281,6 +292,7 @@ export function brief(rule: Rule, values: Values): string {
   if (values.enabled === false) return "Off";
   if (hasLevels(rule)) return withUnit(rule, `${values.warn} / ${values.crit}`);
   switch (rule.id) {
+    case "cpu_usage_idle":
     case "gpu_usage_idle":
       return `below ${values.below}%`;
     case "offline":

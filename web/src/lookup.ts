@@ -62,6 +62,7 @@ export function readingOf(host: string, rule: Rule, device?: string): Reading | 
   const values: Record<string, number | null | undefined> = {
     cpu_temp: now?.cpu_temp_c,
     cpu_usage_pct: now?.cpu_pct,
+    cpu_usage_idle: now?.cpu_pct,
     memory_usage_pct: now?.mem_pct,
   };
   return { value: values[rule.id] ?? null };

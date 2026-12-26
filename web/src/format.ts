@@ -6,6 +6,7 @@ export const KIND_LABELS: Record<AlertConditionKind, string> = {
   gpu_temp: "GPU temperature",
   gpu_hotspot_temp: "GPU hotspot",
   cpu_usage: "CPU use",
+  cpu_usage_idle: "CPU idle",
   memory_usage: "Memory use",
   gpu_usage_high: "GPU use high",
   gpu_usage_idle: "GPU idle",

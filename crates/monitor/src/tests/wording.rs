@@ -37,6 +37,8 @@ async fn told(change: impl Fn(&mut NodeSnapshot)) -> (String, String) {
         }
         p.gpu_usage_idle_enabled = true;
         p.gpu_usage_idle_for_sec = 0;
+        p.cpu_usage_idle.enabled = true;
+        p.cpu_usage_idle.for_sec = 0;
         p.high_latency_ms = 100;
     });
     b.add("atlas");
@@ -57,7 +59,7 @@ async fn told(change: impl Fn(&mut NodeSnapshot)) -> (String, String) {
 #[tokio::test]
 async fn measured_alarms_name_the_part_the_reading_and_the_limit() {
     type Case = (fn(&mut NodeSnapshot), &'static str, &'static str);
-    let cases: [Case; 10] = [
+    let cases: [Case; 11] = [
         (
             |s| s.cpu.temp_c = Some(99.0),
             "🚨 <b>Critical · atlas</b>\nCPU temperature: <b>99 °C</b> (limit 90 °C)\nAMD Ryzen 9 7950X\nSince",
@@ -77,6 +79,11 @@ async fn measured_alarms_name_the_part_the_reading_and_the_limit() {
             |s| s.cpu.usage_pct = Some(99.0),
             "CPU use: <b>99%</b> (limit 98%)",
             "CPU use was 99%",
+        ),
+        (
+            |s| s.cpu.usage_pct = Some(2.0),
+            "⚠️ <b>Warning · atlas</b>\nCPU use: <b>2%</b> (idle below 5%)\nAMD Ryzen 9 7950X\nSince",
+            "CPU use was 2% (idle below 5%)\nAMD Ryzen 9 7950X\nWas warning",
         ),
         (
             |s| s.memory.usage_pct = 97.0,

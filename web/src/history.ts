@@ -15,7 +15,7 @@ const METRICS: Record<string, { short: string; of: "host" | "gpu" | "disk"; rule
   cpu_temp_c: { short: "CPU", of: "host", rules: ["cpu_temp"] },
   gpu_temp_c: { short: "GPU", of: "gpu", rules: ["gpu_temp"] },
   gpu_hotspot_temp_c: { short: "hotspot", of: "gpu", rules: ["gpu_hotspot_temp"] },
-  cpu_pct: { short: "CPU", of: "host", rules: ["cpu_usage_pct"] },
+  cpu_pct: { short: "CPU", of: "host", rules: ["cpu_usage_pct", "cpu_usage_idle"] },
   mem_pct: { short: "RAM", of: "host", rules: ["memory_usage_pct"] },
   gpu_util_pct: { short: "GPU", of: "gpu", rules: ["gpu_usage_high_pct", "gpu_usage_idle"] },
   gpu_vram_pct: { short: "VRAM", of: "gpu", rules: ["gpu_vram_pct"] },
