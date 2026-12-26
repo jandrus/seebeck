@@ -169,7 +169,7 @@ host - Readings of one machine
 
 ### Set up Telegram and email
 
-Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.md) explains Telegram, Gmail and company mail servers, and lists all limits.
+Email goes through a mailbox that you already have. [Set up alerts](docs/ALERTS.md) explains Telegram, Fastmail, Gmail and company mail servers, and lists all limits.
 
 ## Install
 
@@ -286,7 +286,7 @@ An agent can look, but it cannot change limits, mute alerts or read passwords th
 | RAID cards, SAS, SD cards, iSCSI, Fibre Channel | Built in, tested only with prepared system files |
 | Several machines together | Tested with simulated machines. Four real ones have just started |
 | ARM64 | Built in, **not yet tested on real hardware** |
-| Email | Tested with a test mail server, not yet with a real mailbox |
+| Email | **Tested** with a real mailbox at Fastmail: the test message arrives. Alerts themselves were tested only with a test mail server. Gmail has not been tried |
 | Telegram | **Tested** with a real bot: the test message arrives, and it answers commands. Alerts themselves were tested only with a stand-in for Telegram |
 | Packages for Arch Linux, Debian 12 and 13, Ubuntu 24.04 and 26.04, NixOS 26.11 | **Tested** on x86-64 in fresh virtual machines, with both services |
 | Windows x86-64 | Planned after Linux is stable |
