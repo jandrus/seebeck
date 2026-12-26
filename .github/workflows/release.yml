@@ -19,7 +19,7 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag matches the version in Cargo.toml
         if: github.ref_type == 'tag'
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
@@ -35,8 +35,8 @@ jobs:
           - target: aarch64-unknown-linux-gnu.2.31
             tar_arch: aarch64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - name: Build embedded Web UI
@@ -54,7 +54,7 @@ jobs:
         run: cargo zigbuild --release --workspace --target ${{ matrix.target }}
       - name: Package archives and .deb files
         run: scripts/release/package.sh ${{ matrix.tar_arch }} dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.tar_arch }}
           path: dist/*
@@ -67,15 +67,15 @@ jobs:
       # A step's `if` cannot read secrets, so it tests this instead.
       HAS_APT_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
       - name: List checksums
         run: cd artifacts && sha256sum * > SHA256SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
       - name: Build the signed APT repository
