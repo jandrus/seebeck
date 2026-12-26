@@ -1,37 +1,37 @@
 Package: seebeck-monitor
-Version: 0.2.1
+Version: 0.2.2
 Architecture: amd64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
-Installed-Size: 9694
-Depends: libc6 (>= 2.31), systemd
+Installed-Size: 9698
+Depends: libc6 (>= 2.31), systemd, tzdata
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.1_amd64.deb
-Size: 4410362
-SHA256: 08f0ca54157fe6408cc9c917a09818dd6d1081f2591013a168d740edeaad2ad8
-SHA1: e69d4bc488912733643b60a7bf1d9f7f5fb9b187
-MD5sum: 6450ae5869698723fcd809fc5ee979e9
+Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.2_amd64.deb
+Size: 4410748
+SHA256: 4a7092cae34944f61d1eb36f12d37eba73d94c903e4f9a806318339b9ef4d922
+SHA1: f42cd9f43f7437629c72aa85f85d2769bb4949ca
+MD5sum: 3aaa2c50c89534e49c05e73831ff1378
 Description: Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
  Telegram and email alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
 
 Package: seebeck-node
-Version: 0.2.1
+Version: 0.2.2
 Architecture: amd64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
-Installed-Size: 3632
+Installed-Size: 3633
 Depends: libc6 (>= 2.31), systemd
 Recommends: pci.ids
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-node/seebeck-node_0.2.1_amd64.deb
-Size: 1525448
-SHA256: 7307726508d9df73b55804368f686fe175ed57abc0f5512d36b0449458aa7156
-SHA1: bcb8f70699adbb4ce2803df34628d5b17efa6685
-MD5sum: 6a821d92fd5507e06018e959696fe355
+Filename: pool/main/s/seebeck-node/seebeck-node_0.2.2_amd64.deb
+Size: 1526522
+SHA256: 3aeb888306a68d52f40e3c639f433f2c7501b21be7dab7cd0c08ffce6fc67d52
+SHA1: d47ccff5e54625599b8fa593b75ff94ed2536716
+MD5sum: 57715b0a5f45eebc0b6e5c245fd5cba9
 Description: Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
  Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
 

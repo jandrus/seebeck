@@ -1,37 +1,37 @@
 Package: seebeck-monitor
-Version: 0.2.1
+Version: 0.2.2
 Architecture: arm64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
 Installed-Size: 8745
-Depends: libc6 (>= 2.31), systemd
+Depends: libc6 (>= 2.31), systemd, tzdata
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.1_arm64.deb
-Size: 4205740
-SHA256: 4e25a800c501a3f950a39ab0733d22e5cf9bcb7edf9e0eabd955666a0d9c8c80
-SHA1: 5ee692a5c24a3982f1333ae1ec186a4b20636b18
-MD5sum: a9f18b76e03c879d3ac4ec35d0c3760b
+Filename: pool/main/s/seebeck-monitor/seebeck-monitor_0.2.2_arm64.deb
+Size: 4205856
+SHA256: 94ad1c284c9360d9aa681656a4311a061e9b45dc3af33cf463b08ed59a555170
+SHA1: 8c522d6fed0dfaca73917425de10c3a29fb3c643
+MD5sum: 35eb3d91c88efb645b4062368f114c84
 Description: Seebeck central hardware fleet monitor with embedded Web UI, SQLite WAL storage,
  Telegram and email alerting, user RBAC permissions, agent-first CLI (--json), and read-only MCP server.
 
 Package: seebeck-node
-Version: 0.2.1
+Version: 0.2.2
 Architecture: arm64
 License: AGPL-3.0-only
 Maintainer: jandrus <jlandrus@protonmail.com>
-Installed-Size: 3334
+Installed-Size: 3332
 Depends: libc6 (>= 2.31), systemd
 Recommends: pci.ids
 Homepage: https://github.com/jandrus/seebeck
 Priority: optional
 Section: admin
-Filename: pool/main/s/seebeck-node/seebeck-node_0.2.1_arm64.deb
-Size: 1462106
-SHA256: f34b1e5d9b3cdc11152c1ca7a1d38b982e56127ab4b69a325b18284751ab107c
-SHA1: f0104bf8377f3ad4a06cdf211fb6e61f29f85ae3
-MD5sum: cd9440561ad97cd979e5181bdc948b68
+Filename: pool/main/s/seebeck-node/seebeck-node_0.2.2_arm64.deb
+Size: 1461460
+SHA256: bf493d7c3fa020258ed89f1ea4cc342814d9dc8e7ddd0f9b0070698cea7c70a3
+SHA1: 72b316c44118fa5eb839397696b42b95f6977e84
+MD5sum: c9f8165ef8ce47b5546447fdf58a7723
 Description: Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon.
  Collects CPU/RAM usage, Intel/AMD CPU temps, and NVIDIA/AMD/mixed GPU telemetry without Docker or ROCm.
 
