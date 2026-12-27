@@ -92,9 +92,12 @@ Without flakes, import the module in `configuration.nix`:
 
 ```nix
 imports = [
-  "${fetchTarball "https://github.com/jandrus/seebeck/archive/refs/heads/main.tar.gz"}/nix/module.nix"
+  ./hardware-configuration.nix
+  "${fetchTarball "https://github.com/jandrus/seebeck/archive/refs/tags/v0.2.3.tar.gz"}/nix/module.nix"
 ];
 ```
+
+This stays at one release. To update, change the version in the address to [the newest one](https://github.com/jandrus/seebeck/releases).
 
 Then turn on what the machine needs in `configuration.nix`:
 

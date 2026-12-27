@@ -20,7 +20,7 @@ Without this secret, the release still has the `.deb` files, but there is no APT
 
 ## Each release
 
-**1. Set the version** in `Cargo.toml` and `web/package.json`, run `cargo check` so that `Cargo.lock` follows, commit, and push `main`.
+**1. Set the version** in `Cargo.toml`, `web/package.json` and the NixOS example in `docs/INSTALLATION.md`, run `cargo check` so that `Cargo.lock` follows, commit, and push `main`.
 
 **2. Try it without publishing.** On GitHub, open **Actions → Release → Run workflow**. This builds and packs everything and offers the files in the run, but publishes nothing.
 
