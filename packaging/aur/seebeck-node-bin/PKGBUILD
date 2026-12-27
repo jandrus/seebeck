@@ -1,7 +1,7 @@
 # Maintainer: jandrus <jlandrus@protonmail.com>
 # Before publishing, scripts/release/aur.sh replaces SKIP with the checksums of the release.
 pkgname=seebeck-node-bin
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc="Seebeck stateless, strictly read-only HTTP GET Linux hardware telemetry daemon (prebuilt)"
 arch=('x86_64' 'aarch64')

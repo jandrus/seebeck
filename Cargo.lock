@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "seebeck"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "seebeck-node"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "axum",
  "clap",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "seebeck-protocol"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "jiff",
  "schemars",

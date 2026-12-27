@@ -93,7 +93,7 @@ Without flakes, import the module in `configuration.nix`:
 ```nix
 imports = [
   ./hardware-configuration.nix
-  "${fetchTarball "https://github.com/jandrus/seebeck/archive/refs/tags/v0.2.3.tar.gz"}/nix/module.nix"
+  "${fetchTarball "https://github.com/jandrus/seebeck/archive/refs/tags/v0.2.4.tar.gz"}/nix/module.nix"
 ];
 ```
 

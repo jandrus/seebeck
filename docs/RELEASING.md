@@ -27,8 +27,8 @@ Without this secret, the release still has the `.deb` files, but there is no APT
 **3. Publish it:**
 
 ```bash
-git tag v0.2.3
-git push origin v0.2.3
+git tag v0.2.4
+git push origin v0.2.4
 ```
 
 **4. After the first release only,** turn on the web address of the APT repository: **Settings → Pages → Deploy from a branch → `gh-pages`, `/ (root)`**.
