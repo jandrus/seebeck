@@ -1,4 +1,5 @@
 pub mod alerts;
+mod output;
 pub mod policy;
 mod schema;
 pub mod settings;
@@ -11,6 +12,7 @@ pub mod users;
 pub const SCHEMA_VERSION: u32 = 3;
 
 pub use alerts::*;
+pub use output::print_text;
 pub use policy::*;
 pub use schema::{request_definitions, tool_schema, wire_definitions};
 pub use settings::*;

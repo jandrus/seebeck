@@ -1,6 +1,8 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
+use seebeck_protocol::say;
+
 use crate::collector::TelemetryCollector;
 use crate::config::NodeConfig;
 
@@ -22,15 +24,17 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
     let report = collector.doctor();
 
     if !opts.non_interactive {
-        println!("=== Seebeck Node Setup (Stateless Read-Only Agent) ===");
-        println!("Detected hardware:");
+        say!("=== Seebeck Node Setup (Stateless Read-Only Agent) ===");
+        say!("Detected hardware:");
         for check in &report.checks {
-            println!(
+            say!(
                 "  - {:18} [{:?}] {}",
-                check.name, check.status, check.detail
+                check.name,
+                check.status,
+                check.detail
             );
         }
-        println!();
+        say!("");
     }
 
     if let Some(b) = opts.bind {
@@ -83,10 +87,10 @@ pub fn run_setup(opts: SetupOptions) -> Result<NodeConfig, String> {
     }
 
     if !opts.non_interactive {
-        println!("\nSaved configuration to {}", opts.config_path.display());
+        say!("\nSaved configuration to {}", opts.config_path.display());
         if Path::new("/run/systemd/system").exists() {
-            println!("Enable and start the service:");
-            println!("  sudo systemctl enable --now seebeck-node.service");
+            say!("Enable and start the service:");
+            say!("  sudo systemctl enable --now seebeck-node.service");
         }
     }
 
@@ -111,12 +115,14 @@ pub fn split_list(raw: &str) -> Vec<String> {
 }
 
 fn prompt_default(label: &str, default: &str) -> Result<String, String> {
+    let mut out = io::stdout();
     if default.is_empty() {
-        print!("{label}: ");
+        write!(out, "{label}: ")
     } else {
-        print!("{label} [{default}]: ");
+        write!(out, "{label} [{default}]: ")
     }
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    .and_then(|()| out.flush())
+    .map_err(|e| e.to_string())?;
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)

@@ -1,3 +1,6 @@
+// `say!` prints without a panic when the reader has gone away.
+#![warn(clippy::print_stdout)]
+
 mod collector;
 mod config;
 mod http;
@@ -6,7 +9,7 @@ mod setup;
 
 use clap::{Parser, Subcommand};
 use sd_notify::NotifyState;
-use seebeck_protocol::{CliEnvelope, NodeSnapshot, tool_schema};
+use seebeck_protocol::{CliEnvelope, NodeSnapshot, say, tool_schema};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -157,7 +160,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
             })
             .map_err(|e| (1, e))?;
             if cli.json {
-                println!(
+                say!(
                     "{}",
                     serde_json::to_string_pretty(&CliEnvelope::ok(cfg)).unwrap()
                 );
@@ -170,7 +173,7 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
             tokio::time::sleep(Duration::from_millis(150)).await;
             let snap = collector.collect();
             if cli.json {
-                println!(
+                say!(
                     "{}",
                     serde_json::to_string_pretty(&CliEnvelope::ok(snap)).unwrap()
                 );
@@ -184,32 +187,34 @@ async fn run(cli: Cli) -> Result<i32, (i32, String)> {
             let report = collector.doctor();
             let ok = report.ok;
             if cli.json {
-                println!(
+                say!(
                     "{}",
                     serde_json::to_string_pretty(&CliEnvelope::ok(report)).unwrap()
                 );
             } else {
-                println!("seebeck-node doctor (v{}):", report.version);
+                say!("seebeck-node doctor (v{}):", report.version);
                 for check in &report.checks {
-                    println!("  [{:?}] {:22} {}", check.status, check.name, check.detail);
+                    say!("  [{:?}] {:22} {}", check.status, check.name, check.detail);
                 }
             }
             Ok(if ok { 0 } else { 1 })
         }
         Command::Schema => {
             let schema = tool_schema::<NodeSnapshot>();
-            println!("{}", serde_json::to_string_pretty(&schema).unwrap());
+            say!("{}", serde_json::to_string_pretty(&schema).unwrap());
             Ok(0)
         }
     }
 }
 
 fn print_snapshot_human(snap: &NodeSnapshot) {
-    println!(
+    say!(
         "Host: {} ({} / {})",
-        snap.hostname, snap.os_pretty, snap.kernel
+        snap.hostname,
+        snap.os_pretty,
+        snap.kernel
     );
-    println!(
+    say!(
         "CPU:  {} | usage={} | temp={}",
         snap.cpu.model,
         snap.cpu
@@ -221,17 +226,17 @@ fn print_snapshot_human(snap: &NodeSnapshot) {
             .map(|v| format!("{v:.1}°C"))
             .unwrap_or_else(|| "n/a".into()),
     );
-    println!(
+    say!(
         "RAM:  {:.1}% ({:.1} / {:.1} GiB)",
         snap.memory.usage_pct,
         snap.memory.used_bytes as f64 / 1_073_741_824.0,
         snap.memory.total_bytes as f64 / 1_073_741_824.0
     );
     if snap.gpus.is_empty() {
-        println!("GPUs: none");
+        say!("GPUs: none");
     } else {
         for g in &snap.gpus {
-            println!(
+            say!(
                 "GPU {}: {:?} {} | temp={} | util={} | vram={} | power={}",
                 g.index,
                 g.vendor,
@@ -260,17 +265,17 @@ fn print_snapshot_human(snap: &NodeSnapshot) {
             ),
             _ => "n/a".into(),
         };
-        println!("Disk {}: {used}", f.path);
+        say!("Disk {}: {used}", f.path);
     }
     for d in snap.nvme.iter().flat_map(|s| &s.items) {
         let temp = d.temp_c.map(|t| format!("{t:.1}°C"));
         let temp = temp.unwrap_or_else(|| "n/a".into());
-        println!("NVMe {}: {} | temp={temp}", d.name, d.model);
+        say!("NVMe {}: {} | temp={temp}", d.name, d.model);
     }
     if !snap.sensor_errors.is_empty() {
-        println!("Sensor Errors ({}):", snap.sensor_errors.len());
+        say!("Sensor Errors ({}):", snap.sensor_errors.len());
         for err in &snap.sensor_errors {
-            println!("  - [{}] {}: {}", err.component, err.code, err.message);
+            say!("  - [{}] {}: {}", err.component, err.code, err.message);
         }
     }
 }

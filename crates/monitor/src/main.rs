@@ -1,3 +1,6 @@
+// `say!` prints without a panic when the reader has gone away.
+#![warn(clippy::print_stdout)]
+
 mod alerts;
 mod auth;
 mod cli;
