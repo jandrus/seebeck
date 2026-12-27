@@ -1,10 +1,12 @@
-import { api } from "../api";
+import { api, MOST_ALERTS } from "../api";
 import { refresh } from "../app";
 import { confirmDialog, field } from "../dialog";
 import { html, toast, type Html } from "../dom";
 import { count, dateTime, duration, KIND_LABELS, RESOLUTION_LABELS } from "../format";
-import type { AlertConditionKind, AlertEvent } from "../protocol.gen";
-import { hostLink, lasting, muteButton, notKnown } from "../readings";
+import type { AlertConditionKind, AlertEvent, AnomalyItem, SilenceRecord } from "../protocol.gen";
+import { hostLink, lasting, muteButton, notKnown, tableId } from "../readings";
+import type { Column } from "../sort";
+import { headOf, ordered, sortBar, tablePlace, type Table } from "../sort-views";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -14,14 +16,28 @@ function severityPill(severity: AlertEvent["severity"]): Html {
     : html`<span class="pill warn">Warning</span>`;
 }
 
+const firingList = (): Table<AnomalyItem> => ({
+  id: "firing",
+  name: "Active alerts",
+  rows: state.summary?.anomalies ?? [],
+  keyOf: (a) => `${a.host}/${a.kind}/${a.device_id ?? ""}`,
+  columns: [
+    { id: "severity", label: "Severity", by: "severity", kind: "badness", value: (a) => (a.silenced ? 0 : 2) + (a.severity === "critical" ? 1 : 0) },
+    { id: "host", label: "Host", by: "host", kind: "text", value: (a) => a.host },
+    { id: "condition", label: "Condition", by: "condition", kind: "text", value: (a) => KIND_LABELS[a.kind] },
+    { id: "message", label: "Message", by: "message", kind: "text", value: (a) => a.message },
+    { id: "since", label: "Since", by: "start time", kind: "past", value: (a) => Date.parse(a.since) },
+  ],
+});
+
 function firing(): Html {
   if (!state.summary) return notKnown();
-  const alarms = state.summary.anomalies;
-  if (alarms.length === 0) return html`<div class="empty-state">No active alerts.</div>`;
+  const table = firingList();
+  if (table.rows.length === 0) return html`<div class="empty-state">No active alerts.</div>`;
   return html`<table class="cards">
-    <thead><tr><th>Severity</th><th>Host</th><th>Condition</th><th>Message</th><th>Since</th>${can("manage_silences") && html`<th></th>`}</tr></thead>
-    <tbody>
-      ${alarms.map(
+    <thead><tr>${table.columns.map((c) => c.id).map(headOf(table))}${can("manage_silences") && html`<th></th>`}</tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map(
         (a) => html`<tr class="${a.severity} ${a.silenced && "old"} opens">
           <td class="head">${severityPill(a.severity)}
             ${a.silenced && html`<span class="pill muted">Muted</span>`}
@@ -37,13 +53,28 @@ function firing(): Html {
   </table>`;
 }
 
+const silenceList = (): Table<SilenceRecord> => ({
+  id: "silences",
+  name: "Muted alerts",
+  rows: state.silences,
+  keyOf: (s) => String(s.id),
+  columns: [
+    { id: "ends", label: "Ends", by: "end time", kind: "future", value: (s) => Date.parse(s.ends_at) },
+    { id: "host", label: "Host", by: "host", kind: "text", value: (s) => s.host ?? "All hosts" },
+    { id: "condition", label: "Condition", by: "condition", kind: "text", value: (s) => (s.kind ? KIND_LABELS[s.kind] : "Every condition") },
+    { id: "reason", label: "Reason", by: "reason", kind: "text", value: (s) => s.reason },
+    { id: "by", label: "Created by", by: "who muted them", kind: "text", value: (s) => s.created_by },
+  ],
+});
+
 function silences(): Html {
   if (!state.summary) return notKnown();
+  const table = silenceList();
   if (state.silences.length === 0) return html`<div class="empty-state">Nothing is muted.</div>`;
   return html`<table class="cards">
-    <thead><tr><th>Host</th><th>Condition</th><th>Reason</th><th>Created by</th><th>Ends</th><th></th></tr></thead>
-    <tbody>
-      ${state.silences.map(
+    <thead><tr>${["host", "condition", "reason", "by", "ends"].map(headOf(table))}<th></th></tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map(
         (s) => html`<tr>
           <td class="lead"><strong>${s.host ?? "All hosts"}</strong></td>
           <td class="next">${s.kind ? KIND_LABELS[s.kind] : "Every condition"}</td>
@@ -57,32 +88,54 @@ function silences(): Html {
   </table>`;
 }
 
+const pastHere = (): AlertEvent[] => (state.alerts ?? []).filter((a) => a.state === "resolved");
+
 function history(): Html {
   if (!state.alerts) return notKnown();
-  return pastAlerts(state.alerts.filter((a) => a.state === "resolved"));
+  return pastAlerts(pastHere(), state.alerts.length >= MOST_ALERTS);
 }
 
-/** Alerts that have ended. The page of a host leaves its name out. */
-export function pastAlerts(past: AlertEvent[]): Html {
+const lasted = (a: AlertEvent): number | null => (a.resolved_at ? (Date.parse(a.resolved_at) - Date.parse(a.started_at)) / 1000 : null);
+
+export const pastList = (past: AlertEvent[]): Table<AlertEvent> => ({
+  id: tableId("past"),
+  name: "Past alerts",
+  rows: past,
+  keyOf: (a) => String(a.id),
+  columns: [
+    { id: "ended", label: "Ended", by: "end time", kind: "past", value: (a) => a.resolved_at && Date.parse(a.resolved_at) },
+    { id: "severity", label: "Severity", by: "severity", kind: "badness", value: (a) => (a.severity === "critical" ? 1 : 0) },
+    ...(state.host === null ? [{ id: "host", label: "Host", by: "host", kind: "text", value: (a) => a.host } satisfies Column<AlertEvent>] : []),
+    { id: "condition", label: "Condition", by: "condition", kind: "text", value: (a) => KIND_LABELS[a.kind] },
+    { id: "message", label: "Message", by: "message", kind: "text", value: (a) => a.message },
+    { id: "started", label: "Started", by: "start time", kind: "past", value: (a) => Date.parse(a.started_at) },
+    { id: "lasted", label: "Lasted", by: "duration", kind: "duration", value: lasted },
+  ],
+});
+
+/** Alerts that have ended. The page of a host leaves its name out. `more` says that older ones were not loaded. */
+export function pastAlerts(past: AlertEvent[], more: boolean): Html {
   if (past.length === 0) return html`<div class="empty-state">No past alerts.</div>`;
   const everyHost = state.host === null;
+  const table = pastList(past);
+  const head = headOf(table);
   return html`<table class="cards">
-    <thead><tr><th>Severity</th>${everyHost && html`<th>Host</th>`}<th>Condition</th><th>Message</th><th>Started</th><th>Lasted</th><th>Ended because</th></tr></thead>
-    <tbody>
-      ${past.map((a) => {
-        const lasted = a.resolved_at && (Date.parse(a.resolved_at) - Date.parse(a.started_at)) / 1000;
+    <thead><tr>${head("severity")}${everyHost && head("host")}${["condition", "message", "started", "lasted", "ended"].map(head)}</tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map((a) => {
+        const sec = lasted(a);
         return html`<tr class="${everyHost && "opens"}">
           <td class="head">${severityPill(a.severity)}</td>
           ${everyHost && html`<td class="lead">${hostLink(a.host, `past-${a.id}`)}</td>`}
           <td class="${everyHost ? "next" : "lead"}">${KIND_LABELS[a.kind]}</td>
           <td class="wrap full">${a.message}</td>
           <td class="note" data-label="Started">${dateTime(a.started_at)}</td>
-          <td class="note" data-label="Lasted">${typeof lasted === "number" && duration(lasted)}</td>
-          <td class="note" data-label="Ended because">${a.resolution && RESOLUTION_LABELS[a.resolution]}</td>
+          <td class="note" data-label="Lasted">${sec !== null && duration(sec)}</td>
+          <td class="note" data-label="Ended">${a.resolved_at && dateTime(a.resolved_at)} <br class="no-phone">${a.resolution && RESOLUTION_LABELS[a.resolution]}</td>
         </tr>`;
       })}
     </tbody>
-  </table>`;
+  </table>${more && html`<p class="note table-note">Only the latest alerts are listed and sorted.</p>`}`;
 }
 
 function silenceForm(): Html {
@@ -110,20 +163,27 @@ export const alerts: View = {
   frame: () => html`<div class="content">
     <section class="panel">
       <div class="panel-header"><h2 class="panel-title">Active alerts</h2></div>
-      <div class="table-wrap" data-live="firing"></div>
+      ${tablePlace("firing")}
     </section>
     <section class="panel">
       <div class="panel-header"><h2 class="panel-title">Muted</h2>
         <span class="panel-sub">Muted alerts are recorded but not sent.</span></div>
       ${can("manage_silences") && silenceForm()}
-      <div class="table-wrap" data-live="silences"></div>
+      ${tablePlace("silences")}
     </section>
     <section class="panel">
       <div class="panel-header"><h2 class="panel-title">Past alerts</h2></div>
-      <div class="table-wrap" data-live="history"></div>
+      ${tablePlace("history")}
     </section>
   </div>`,
-  live: { firing, silences, history },
+  live: {
+    firing,
+    firingSort: () => sortBar(firingList()),
+    silences,
+    silencesSort: () => sortBar(silenceList()),
+    history,
+    historySort: () => sortBar(pastList(pastHere())),
+  },
   load: async () => {
     state.alerts = await api.alerts();
   },

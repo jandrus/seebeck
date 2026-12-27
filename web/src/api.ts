@@ -37,6 +37,10 @@ const put = <T>(path: string, body: unknown) => send<T>("PUT", `/api/v1/${path}`
 const del = (path: string) => send<void>("DELETE", `/api/v1/${path}`);
 const enc = encodeURIComponent;
 
+/** Only the latest alerts are loaded: this many of all hosts, and past ones of a single host. */
+export const MOST_ALERTS = 200;
+export const MOST_PAST_ALERTS = 50;
+
 export const api = {
   authStatus: () => get<wire.AuthStatus>("auth/status"),
   bootstrap: (req: wire.BootstrapAdminRequest) => post<wire.UserView>("auth/bootstrap", req),
@@ -48,10 +52,10 @@ export const api = {
   summary: () => get<wire.FleetSummary>("summary"),
   gpus: async () => (await get<wire.GpuList>("gpus")).gpus,
   disks: async () => (await get<wire.DiskList>("disks")).hosts,
-  alerts: async () => (await get<wire.AlertList>("alerts?state=all&limit=200")).alerts,
+  alerts: async () => (await get<wire.AlertList>(`alerts?state=all&limit=${MOST_ALERTS}`)).alerts,
   host: (host: string) => get<wire.HostDetail>(`hosts/${enc(host)}`),
   pastAlerts: async (host: string) =>
-    (await get<wire.AlertList>(`alerts?state=resolved&limit=50&host=${enc(host)}`)).alerts,
+    (await get<wire.AlertList>(`alerts?state=resolved&limit=${MOST_PAST_ALERTS}&host=${enc(host)}`)).alerts,
   history: (
     host: string,
     metric: string,

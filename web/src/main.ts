@@ -2,13 +2,14 @@ import "./styles.css";
 import { changePassword, signIn } from "./account";
 import { api, ApiError } from "./api";
 import { addressOf } from "./address";
-import { currentView, followAddress, keepFresh, openHost, redrawView, refresh, showView } from "./app";
+import { currentView, draw, followAddress, keepFresh, openHost, redrawView, refresh, showView } from "./app";
 import { mayLeave, unsavedForm } from "./dialog";
 import { byId, errorText, forget, toast, undoable } from "./dom";
 import { isEdited } from "./forms";
 import { hurry } from "./history";
 import { openAddHost, openEditHost, probe } from "./hosts";
 import { openAllLimits, openLimits, openLoadDefaults } from "./limit-dialog";
+import { chooseOrder, watchRows } from "./sort-views";
 import { state, type ViewId } from "./state";
 import type { Action } from "./view";
 
@@ -52,6 +53,13 @@ const actions: Record<string, Action> = {
   window: (el) => {
     state.window = el instanceof HTMLSelectElement ? el.value : el.dataset.window!;
     return refresh();
+  },
+  sort: (el) => {
+    const said = chooseOrder(el);
+    // A part in which text is selected would not be drawn.
+    getSelection()?.removeAllRanges();
+    draw();
+    byId("spoken").textContent = said;
   },
   refresh: () => {
     hurry();
@@ -141,5 +149,6 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void keepFresh();
 });
 
+watchRows();
 followAddress();
 void keepFresh();

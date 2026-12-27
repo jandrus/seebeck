@@ -356,7 +356,8 @@ table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 thead th {
   text-align: left;
   padding: 8px 12px;
-  color: var(--blue);
+  /* Blue is a head that can be clicked: see .sort-btn. */
+  color: var(--text-muted);
   font-weight: 600;
   font-size: 11.5px;
   background: #14171c;
@@ -743,6 +744,53 @@ tr.group:hover { background: none; }
   table:has(.limit-btn) th { white-space: normal; }
 }
 
+/* Heads that sort their table. */
+th.sorts, table:has(.limit-btn) th.sorts { padding: 0; }
+/* Without the clip, Firefox paints the background over the line below. */
+th.sorts { position: relative; background-clip: padding-box; }
+th.sorts:hover { background-color: var(--bg-panel-hover); }
+th[aria-sort] { box-shadow: inset 0 -2px var(--blue); }
+.sort-btn {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  background: none;
+  border: none;
+  color: var(--blue);
+  font: inherit;
+  text-align: left;
+  white-space: inherit;
+  cursor: pointer;
+  /* A double click must not select the text. See show() in dom.ts. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* The arrow lies in the padding after the name, so that no column gets wider. */
+.sort-btn > span { position: relative; display: inline-block; }
+.sort-btn .sort-arrow { position: absolute; left: calc(100% + 3px); top: calc(50% - 5px); color: var(--text-muted); opacity: 0; }
+/* The whole head is the button, also where another one in its row has two lines. */
+.sort-btn::after { content: ""; position: absolute; inset: 0; }
+.sort-btn:hover { color: var(--text-bright); }
+.sort-btn:active::after { background: var(--blue-bg); }
+.sort-btn:is(:hover, :focus-visible) .sort-arrow { opacity: 0.8; }
+.sort-btn:focus-visible { outline: none; }
+/* Around the head it would be cut off. */
+.sort-btn:focus-visible::after { outline: 2px solid var(--blue); outline-offset: -2px; }
+th[aria-sort] .sort-btn { color: var(--text-bright); }
+th[aria-sort] .sort-btn .sort-arrow { color: var(--blue); opacity: 1; }
+/* A tablet has no pointer that could show the arrows, and a finger needs more room. */
+@media (hover: none) and (min-width: 641px) {
+  .sort-btn { min-height: 40px; }
+  .sort-btn .sort-arrow { opacity: 0.6; }
+}
+@media (min-width: 641px) and (max-width: 900px) {
+  table:has(.limit-btn) .sort-btn { padding-left: 8px; padding-right: 8px; }
+  table:has(.limit-btn) .sort-arrow { left: 100%; }
+}
+/* Stands for the head on a phone. */
+.sort-bar { display: none; }
+.only-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 .code-block {
   background: #0e1015;
   border: 1px solid var(--border);
@@ -822,6 +870,12 @@ tr.group:hover { background: none; }
   [data-form="addNode"] .inline-row > .field { flex-basis: 100%; }
   .tabs { gap: 0; padding: 0 4px; }
   .tab-btn { flex: 1; padding: 9px 4px; }
+
+  .sort-bar:not(:empty) { display: flex; gap: 8px; padding: 8px 12px; background: #14171c; border-bottom: 1px solid var(--border); }
+  .sort-bar .var-chip { flex: 1 1 0; min-width: 0; }
+  .sort-bar .var-chip select { text-overflow: ellipsis; }
+  .sort-bar .btn { flex: none; min-width: 118px; }
+  .sort-bar .sort-arrow { flex: none; color: var(--blue); }
 
   /* Tables become cards: see the note in readings.ts. */
   .only-phone { display: inline; }

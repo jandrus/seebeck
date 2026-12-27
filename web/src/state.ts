@@ -9,6 +9,7 @@ import type {
   UserPermissions,
   UserView,
 } from "./protocol.gen";
+import type { Choice } from "./sort";
 
 export type ViewId = "dashboard" | "host" | "alerts" | "settings" | "users" | "agents";
 
@@ -27,6 +28,8 @@ export const state = {
   /** The host whose page is open. Null on every other page. */
   host: null as string | null,
   vendor: "all",
+  /** The chosen order of each table. Without one, its first column sorts. */
+  sort: {} as Record<string, Choice | undefined>,
   window: "1h",
   /** How many days of readings the monitor keeps. */
   historyDays: 30,

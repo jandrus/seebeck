@@ -87,7 +87,10 @@ export function redrawView(): void {
 
 /** The part of the page that somebody is probably reading. */
 function partInView(): Element | undefined {
-  const parts = [...byId("view").querySelectorAll(".content [data-live]")].map((el) => ({ el, top: el.getBoundingClientRect().top }));
+  const parts = [...byId("view").querySelectorAll(".content [data-live]")]
+    // What is only shown on a phone would seem to lie at the very top.
+    .filter((el) => el.getClientRects().length > 0)
+    .map((el) => ({ el, top: el.getBoundingClientRect().top }));
   const begins = parts.find(({ top }) => top >= 0 && top < innerHeight);
   return (begins ?? parts.filter(({ top }) => top < 0).at(-1))?.el;
 }
@@ -97,7 +100,7 @@ function partInView(): Element | undefined {
  * scrolls along, so that what somebody reads stays where it is. Only at the very top
  * may a new alarm push the rest down, because there it has to be seen.
  */
-function draw(): void {
+export function draw(): void {
   const reading = scrollY > 0 ? partInView() : undefined;
   const before = reading?.getBoundingClientRect().top ?? 0;
   drawParts();

@@ -6,14 +6,18 @@ import { dateTime, duration, gib, isReporting, KIND_LABELS, statusPill } from ".
 import { limitCell, limitHead, PENCIL } from "./limit-views";
 import { limitsOf, rollupOf, severity } from "./lookup";
 import { hasLevels, ruleAbout } from "./policy";
+import { asShown, type Column } from "./sort";
+import { headOf, ordered, type Table } from "./sort-views";
 import type {
   AlertConditionKind,
   AlertSeverity,
   AnomalyItem,
+  Filesystem,
   FleetGpuEntry,
   HostDisks,
   HostRollup,
   HostStatus,
+  NvmeDrive,
 } from "./protocol.gen";
 import { can, state } from "./state";
 
@@ -101,20 +105,45 @@ export function hostLink(host: string, place: string): Html {
 const opens = () => state.host === null && "opens";
 
 /** The page of a host does not repeat its name in every row. */
-const hostHead = () => state.host === null && html`<th>Host</th>`;
+const hostHead = (head: (id: string) => Html) => state.host === null && head("host");
+const hostColumn = <Row>(hostOf: (row: Row) => string): Column<Row>[] =>
+  state.host === null ? [{ id: "host", label: "Host", by: "host", kind: "text", value: hostOf }] : [];
+/** The dashboard and the pages of hosts each have an order of their own. */
+export const tableId = (name: string) => (state.host === null ? name : `host-${name}`);
 const hostCell = (host: string, status: HostStatus, place: string) =>
   state.host === null && html`<td class="lead">${hostLink(host, place)} ${!isReporting(status) && statusPill(status)}</td>`;
 /** The place of the second column, which is the first one on the page of a host. */
 const second = (place: "next" | "full") => (state.host === null ? place : "lead");
 
+export const gpuList = (): Table<FleetGpuEntry> => ({
+  id: tableId("gpus"),
+  name: "GPUs",
+  rows: visibleGpus(),
+  keyOf: (g) => `${g.host}/${g.gpu_id}`,
+  silent: (g) => !isReporting(g.host_status),
+  columns: [
+    ...hostColumn<FleetGpuEntry>((g) => g.host),
+    // In one host the position tells them apart, and among all hosts the model does.
+    state.host === null
+      ? { id: "gpu", label: "GPU", by: "GPU model", kind: "text", value: (g) => `${g.vendor} ${g.model}` }
+      : { id: "gpu", label: "GPU", by: "GPU number", kind: "position", value: (g) => g.index },
+    { id: "temp", label: "Temperature (hotspot)", by: "temperature", kind: "number", reading: true, value: (g) => asShown(g.temp_c, 1) },
+    { id: "use", label: "GPU use", by: "GPU use", kind: "number", reading: true, value: (g) => asShown(g.util_pct) },
+    { id: "vram", label: "VRAM", by: "VRAM use", kind: "number", reading: true, value: (g) => asShown(g.vram_pct) },
+    { id: "power", label: "Power", by: "power", kind: "number", reading: true, value: (g) => asShown(g.power_watts) },
+    { id: "fan", label: "Fan", by: "fan speed", kind: "number", reading: true, value: (g) => asShown(g.fan_pct) },
+  ],
+});
+
 export function gpuTable(): Html {
   if (!state.summary) return notKnown();
-  const gpus = visibleGpus();
-  if (gpus.length === 0) return html`<div class="empty-state">${state.host === null ? "No GPUs match the filters." : "No GPUs."}</div>`;
+  const table = gpuList();
+  const head = headOf(table);
+  if (table.rows.length === 0) return html`<div class="empty-state">${state.host === null ? "No GPUs match the filters." : "No GPUs."}</div>`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>GPU</th><th>Temperature (hotspot)</th>${limitHead()}<th>GPU use</th><th>VRAM</th><th>Power</th><th>Fan</th></tr></thead>
-    <tbody>
-      ${gpus.map((g) => {
+    <thead><tr>${hostHead(head)}${head("gpu")}${head("temp")}${limitHead()}${["use", "vram", "power", "fan"].map(head)}</tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map((g) => {
         const at = (kind: AlertConditionKind, value?: number | null) => severity(g.host, kind, value, g.gpu_id);
         const hotspot = at("gpu_hotspot_temp", g.hotspot_temp_c);
         const temp = at("gpu_temp", g.temp_c);
@@ -149,15 +178,34 @@ function unknownDisks(part: "filesystems" | "nvme"): Html | false {
   </p>`;
 }
 
+type DiskRow = { d: HostDisks; f: Filesystem };
+
+export const diskList = (): Table<DiskRow> => ({
+  id: tableId("disks"),
+  name: "Disks",
+  rows: visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f }))),
+  keyOf: ({ d, f }) => `${d.host}/${f.id}`,
+  silent: ({ d }) => !isReporting(d.status),
+  columns: [
+    ...hostColumn<DiskRow>(({ d }) => d.host),
+    { id: "disk", label: "Disk", by: "path", kind: "text", value: ({ f }) => f.path },
+    { id: "used", label: "Used", by: "used space", kind: "number", reading: true, value: ({ f }) => (f.used_pct == null ? null : parseFloat(fullness(f.used_pct))) },
+    { id: "free", label: "Free", by: "free space", kind: "space", reading: true, value: ({ f }) => (f.total_bytes == null ? null : f.free_bytes) },
+    { id: "inodes", label: "Inodes", by: "used inodes", kind: "number", reading: true, value: ({ f }) => asShown(f.inodes_used_pct) },
+    { id: "type", label: "Type", by: "type", kind: "text", value: ({ f }) => f.fs_type },
+  ],
+});
+
 export function diskTable(): Html {
   if (!state.summary) return notKnown();
   const alerts = state.summary.anomalies;
-  const rows = visibleDisks().flatMap((d) => (d.filesystems?.items ?? []).map((f) => ({ d, f })));
-  if (rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
+  const table = diskList();
+  const head = headOf(table);
+  if (table.rows.length === 0) return html`<div class="empty-state">No disk readings.</div>${unknownDisks("filesystems")}`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>Disk</th><th>Used</th>${limitHead()}<th>Free</th><th>Inodes</th><th>Type</th></tr></thead>
-    <tbody>
-      ${rows.map(({ d, f }) => {
+    <thead><tr>${hostHead(head)}${head("disk")}${head("used")}${limitHead()}${["free", "inodes", "type"].map(head)}</tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map(({ d, f }) => {
         const space = diskAlert(alerts, d.host, "disk_space", f.id);
         const inodes = diskAlert(alerts, d.host, "disk_inodes", f.id);
         return html`<tr class="${space === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
@@ -180,14 +228,32 @@ export function diskTable(): Html {
   </table>${unknownDisks("filesystems")}`;
 }
 
+type DriveRow = { d: HostDisks; n: NvmeDrive };
+
+export const driveList = (): Table<DriveRow> => ({
+  id: tableId("drives"),
+  name: "NVMe drives",
+  rows: visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n }))),
+  keyOf: ({ d, n }) => `${d.host}/${n.id}`,
+  silent: ({ d }) => !isReporting(d.status),
+  columns: [
+    ...hostColumn<DriveRow>(({ d }) => d.host),
+    { id: "drive", label: "Drive", by: "drive name", kind: "text", value: ({ n }) => n.name },
+    { id: "temp", label: "Temperature", by: "temperature", kind: "number", reading: true, value: ({ n }) => asShown(n.temp_c, 1) },
+    { id: "critical", label: "Critical for the drive", by: "critical temperature", kind: "number", value: ({ n }) => asShown(n.crit_c) },
+    { id: "model", label: "Model", by: "model", kind: "text", value: ({ n }) => n.model },
+  ],
+});
+
 export function driveTable(): Html {
   if (!state.summary) return notKnown();
-  const rows = visibleDisks().flatMap((d) => (d.nvme?.items ?? []).map((n) => ({ d, n })));
-  if (rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
+  const table = driveList();
+  const head = headOf(table);
+  if (table.rows.length === 0) return html`<div class="empty-state">No NVMe drives.</div>${unknownDisks("nvme")}`;
   return html`<table class="cards">
-    <thead><tr>${hostHead()}<th>Drive</th><th>Temperature</th>${limitHead()}<th>Critical for the drive</th><th>Model</th></tr></thead>
-    <tbody>
-      ${rows.map(({ d, n }) => {
+    <thead><tr>${hostHead(head)}${head("drive")}${head("temp")}${limitHead()}${["critical", "model"].map(head)}</tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map(({ d, n }) => {
         const level = severity(d.host, "nvme_temp", n.temp_c, n.id);
         return html`<tr class="${level === "critical" && "row-crit"} ${!isReporting(d.status) && "old"} ${opens()}">
           ${hostCell(d.host, d.status, n.id)}

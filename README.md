@@ -55,6 +55,8 @@ NVIDIA and AMD cards stand side by side, also when one machine has both. A readi
 
 You can show the cards of one vendor only. A second table shows each machine with its CPU temperature, CPU use and memory.
 
+Click the head of a column to sort a table by it, and click again for the opposite order. The hottest or busiest comes first. Machines that are offline stay below the others, because their readings are old. While you point at the rows, they keep their places.
+
 ### Local disks and NVMe drives
 
 You see how full each local disk is, and how warm each NVMe drive. Network drives such as NFS and SMB are left out.
@@ -81,7 +83,7 @@ Click a machine to open its own page, with all its readings, their history and i
 
 ### On your phone
 
-On a phone the menu lies at the bottom, and each row of a table becomes a card, so nothing is cut off.
+On a phone the menu lies at the bottom, and each row of a table becomes a card, so nothing is cut off. **Sort by** above the cards changes their order.
 
 <p align="center">
   <img src="docs/media/phone.webp" width="257" alt="The dashboard on a phone. The hottest GPU, at 89.5 °C, the fullest disk, at 96 %, and the two active alerts are marked red.">

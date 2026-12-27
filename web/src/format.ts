@@ -29,15 +29,18 @@ export const RESOLUTION_LABELS: Record<AlertResolution, string> = {
   device_removed: "Device removed",
 };
 
-const STATUS: Record<HostStatus, [pill: string, label: string]> = {
-  online: ["ok", "Online"],
-  degraded: ["warn", "Degraded"],
-  critical: ["crit", "Critical"],
-  offline: ["crit", "Offline"],
-  stale: ["warn", "Stale"],
-  pending: ["muted", "No reading yet"],
-  disabled: ["muted", "Disabled"],
+/** The last number says how bad it is, in the same order as the answers in Telegram (`commands.rs`). */
+const STATUS: Record<HostStatus, [pill: string, label: string, badness: number]> = {
+  critical: ["crit", "Critical", 6],
+  offline: ["crit", "Offline", 5],
+  stale: ["warn", "Stale", 4],
+  degraded: ["warn", "Degraded", 3],
+  pending: ["muted", "No reading yet", 2],
+  online: ["ok", "Online", 1],
+  disabled: ["muted", "Disabled", 0],
 };
+
+export const badness = (status: HostStatus): number => STATUS[status][2];
 
 export function statusPill(status: HostStatus): Html {
   const [pill, label] = STATUS[status];

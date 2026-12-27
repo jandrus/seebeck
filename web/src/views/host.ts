@@ -1,5 +1,5 @@
 import { tally, tallyText } from "../alarms";
-import { api } from "../api";
+import { api, MOST_PAST_ALERTS } from "../api";
 import { chartHolder } from "../charts";
 import { fullest, fullness, shortened, size } from "../disks";
 import { html, type Html } from "../dom";
@@ -9,22 +9,27 @@ import { CHARTS, drawSlots, hasSource, loadChart, newSlot, rulesOf, type Slot } 
 import { allLimitsButton, cardLimits, chartLimits } from "../limit-views";
 import { severity } from "../lookup";
 import { ruleOf } from "../policy";
-import type { AlertEvent, HostDetail, HostRollup } from "../protocol.gen";
+import type { AlertEvent, HostDetail, HostRollup, TempSensorReading } from "../protocol.gen";
 import {
   alarmList,
   amount,
   card,
+  diskList,
   diskTable,
+  driveList,
   driveTable,
+  gpuList,
   gpuName,
   gpuTable,
   notKnown,
   visibleDisks,
   visibleGpus,
 } from "../readings";
+import { asShown } from "../sort";
+import { headOf, ordered, sortBar, tablePlace, type Table } from "../sort-views";
 import { can, state } from "../state";
 import type { View } from "../view";
-import { pastAlerts } from "./alerts";
+import { pastAlerts, pastList } from "./alerts";
 
 /** The charts of each part. A part shows those that this host has readings for. */
 const PARTS = {
@@ -166,16 +171,30 @@ function about(): Html {
   </dl>`;
 }
 
+const isOld = () => !isReporting(rollup()?.status ?? "pending");
+
+const sensorList = (): Table<TempSensorReading> => ({
+  id: "host-sensors",
+  name: "Temperature sensors",
+  rows: current().detail?.snapshot?.cpu.sensors ?? [],
+  keyOf: (s) => `${s.chip}/${s.label}`,
+  silent: isOld,
+  columns: [
+    { id: "sensor", label: "Sensor", by: "sensor name", kind: "text", value: (s) => `${s.chip} ${s.label}` },
+    { id: "temp", label: "Temperature", by: "temperature", kind: "number", reading: true, value: (s) => asShown(s.temp_c, 1) },
+    { id: "highest", label: "Highest allowed", by: "highest allowed temperature", kind: "number", value: (s) => asShown(s.crit_c ?? s.high_c, 1) },
+  ],
+});
+
 function sensors(): Html {
-  const { detail } = current();
-  if (!detail) return notKnown();
-  const list = detail.snapshot?.cpu.sensors ?? [];
-  const old = !isReporting(rollup()?.status ?? "pending");
-  if (list.length === 0) return html`<div class="empty-state">No other temperature sensors.</div>`;
+  if (!current().detail) return notKnown();
+  const table = sensorList();
+  const old = isOld();
+  if (table.rows.length === 0) return html`<div class="empty-state">No other temperature sensors.</div>`;
   const degrees = (v?: number | null) => (v == null ? html`<span class="note">—</span>` : `${v.toFixed(1)} °C`);
   return html`<table class="cards">
-    <thead><tr><th>Sensor</th><th>Temperature</th><th>Highest allowed</th></tr></thead>
-    <tbody>${list.map(
+    <thead><tr>${table.columns.map((c) => c.id).map(headOf(table))}</tr></thead>
+    <tbody data-table="${table.id}">${ordered(table).map(
       (s) => html`<tr class="${old && "old"}"><td class="lead">${s.chip} <span class="note">${s.label}</span></td>
         <td class="head">${degrees(s.temp_c)}</td><td data-label="Highest allowed">${degrees(s.crit_c ?? s.high_c)}</td></tr>`
     )}</tbody>
@@ -206,7 +225,7 @@ const editButton = () =>
 
 const readingsPanel = (live: "gpus" | "disks" | "drives" | "sensors") => html`<section class="panel">
   <div class="panel-header"><h3 class="panel-title" data-live="${live}Title"></h3></div>
-  <div class="table-wrap" data-live="${live}"></div>
+  ${tablePlace(live)}
 </section>`;
 
 export const hostPage: View = {
@@ -235,7 +254,10 @@ export const hostPage: View = {
         <div class="chart-grid" data-live="diskCharts"></div>
         <h2 class="part-title">More</h2>
         ${readingsPanel("sensors")}
-        ${panel("Past alerts", "past")}
+        <section class="panel">
+          <div class="panel-header"><h3 class="panel-title">Past alerts</h3></div>
+          ${tablePlace("past")}
+        </section>
       </div>`;
   },
   live: {
@@ -246,15 +268,20 @@ export const hostPage: View = {
     alarms: () => alarmList(),
     processorCharts: charts("processor"),
     gpus: gpuTable,
+    gpusSort: () => sortBar(gpuList()),
     gpuCharts: charts("gpu"),
     disks: diskTable,
+    disksSort: () => sortBar(diskList()),
     drives: driveTable,
+    drivesSort: () => sortBar(driveList()),
     diskCharts: charts("disk"),
     sensors,
+    sensorsSort: () => sortBar(sensorList()),
     past: () => {
       const { past } = current();
-      return past ? pastAlerts(past) : notKnown();
+      return past ? pastAlerts(past, past.length >= MOST_PAST_ALERTS) : notKnown();
     },
+    pastSort: () => sortBar(pastList(current().past ?? [])),
   },
   load: async () => {
     const here = current();

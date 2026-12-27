@@ -3,6 +3,8 @@ import { refresh } from "../app";
 import { confirmDialog, field, openDialog } from "../dialog";
 import { flag, html, toast, type Html } from "../dom";
 import type { UserPermissions, UserRole, UserView } from "../protocol.gen";
+import type { Column } from "../sort";
+import { headOf, ordered, sortBar, tablePlace, type Table } from "../sort-views";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -37,14 +39,33 @@ function access(): Html {
   <p class="panel-sub">Visitors see readings, charts and alerts, but no addresses of hosts, limits or settings.</p>`;
 }
 
+const userList = (): Table<UserView> => ({
+  id: "users",
+  name: "Users",
+  rows: state.users ?? [],
+  keyOf: (u) => String(u.id),
+  columns: [
+    { id: "user", label: "User", by: "user name", kind: "text", value: (u) => u.username },
+    { id: "role", label: "Role", by: "role", kind: "text", value: (u) => ROLES[u.role] },
+    ...PERMISSIONS.map(([p, label]): Column<UserView> => ({
+      id: p,
+      label,
+      by: `the permission “${label}”`,
+      kind: "permission",
+      value: (u) => Number(u.role === "admin" || u.permissions[p]),
+    })),
+  ],
+});
+
 function users(): Html {
   const me = state.auth?.user;
   if (!state.users) return html`<div class="empty-state">Loading…</div>`;
+  const table = userList();
   const admins = state.users.filter((u) => u.role === "admin").length;
   return html`<table class="cards">
-    <thead><tr><th>User</th><th>Role</th>${PERMISSIONS.map(([, label]) => html`<th>${label}</th>`)}<th></th></tr></thead>
-    <tbody>
-      ${state.users.map((u) => {
+    <thead><tr>${table.columns.map((c) => c.id).map(headOf(table))}<th></th></tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map((u) => {
         const allowed = mayManage(u);
         const isAdmin = u.role === "admin";
         // The monitor refuses to be left without one.
@@ -104,11 +125,11 @@ export const usersView: View = {
       <section class="panel">
         <div class="panel-header"><h2 class="panel-title">Users</h2>
           <span class="panel-sub">Admins may do everything. For viewers, each permission can be given separately.</span></div>
-        <div class="table-wrap" data-live="users"></div>
+        ${tablePlace("users")}
       </section>
     </div>`;
   },
-  live: { access, users },
+  live: { access, users, usersSort: () => sortBar(userList()) },
   load: async () => {
     if (can("manage_users")) state.users = await api.users();
   },
