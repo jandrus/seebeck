@@ -2,13 +2,15 @@ import { api } from "../api";
 import { redrawView, refresh } from "../app";
 import { confirmDialog, field, isChecked, mayLeave } from "../dialog";
 import { flag, html, toast, type Html } from "../dom";
-import { statusPill } from "../format";
+import { badness, statusPill } from "../format";
 import { addHost, hostFields, hostOf, probeAnswer } from "../hosts";
 import type { EmailEncryption, NodeConfigEntry, NodeConfigUpsert } from "../protocol.gen";
 import { defaultsLine, limitsTable } from "../limit-views";
 import { machineIn } from "../limits";
 import { limitsAt } from "../lookup";
 import { hostLink } from "../readings";
+import type { Column } from "../sort";
+import { headOf, ordered, sortBar, tablePlace, type Table } from "../sort-views";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -184,20 +186,39 @@ function nodesTab(): Html {
       ${probeAnswer()}
     </form>
   </div>
-  <div class="table-wrap" data-live="nodes"></div>`;
+  ${tablePlace("nodes")}`;
+}
+
+const statusOf = (n: NodeConfigEntry) => state.summary?.hosts.find((h) => h.id === n.id)?.status;
+
+function nodeList(): Table<NodeConfigEntry> {
+  const rows = state.settings.nodes ?? [];
+  const tags: Column<NodeConfigEntry> = { id: "tags", label: "Tags", by: "tags", kind: "text", value: (n) => n.tags.join(", ") };
+  return {
+    id: "nodes",
+    name: "Hosts",
+    rows,
+    keyOf: (n) => String(n.id),
+    columns: [
+      { id: "name", label: "Name", by: "name", kind: "text", value: (n) => n.name },
+      { id: "address", label: "Address", by: "address", kind: "text", value: (n) => n.url },
+      { id: "status", label: "Status", by: "status", kind: "badness", value: (n) => { const now = statusOf(n); return now && badness(now); } },
+      { id: "polled", label: "Polled every", by: "time between polls", kind: "duration", value: (n) => n.poll_interval_sec || null },
+      ...(rows.some((n) => n.tags.length > 0) ? [tags] : []),
+    ],
+  };
 }
 
 function nodeTable(): Html {
-  const nodes = state.settings.nodes;
-  if (!nodes) return html`<div class="empty-state">Sign in to see the hosts.</div>`;
-  if (nodes.length === 0) return html`<div class="empty-state">No hosts yet.</div>`;
-  const status = new Map(state.summary?.hosts.map((h) => [h.id, h.status]));
-  const tags = nodes.some((n) => n.tags.length > 0);
+  if (!state.settings.nodes) return html`<div class="empty-state">Sign in to see the hosts.</div>`;
+  const table = nodeList();
+  if (table.rows.length === 0) return html`<div class="empty-state">No hosts yet.</div>`;
+  const tags = table.columns.some((c) => c.id === "tags");
   return html`<table class="cards">
-    <thead><tr><th>Name</th><th>Address</th><th>Status</th><th>Polled every</th>${tags && html`<th>Tags</th>`}<th></th></tr></thead>
-    <tbody>
-      ${nodes.map((n) => {
-        const now = status.get(n.id);
+    <thead><tr>${table.columns.map((c) => c.id).map(headOf(table))}<th></th></tr></thead>
+    <tbody data-table="${table.id}">
+      ${ordered(table).map((n) => {
+        const now = statusOf(n);
         const button = (action: string, label: string, kind = "", title = label) =>
           html`<button class="btn small ${kind}" data-action="${action}" data-id="${n.id}" data-key="${action}-${n.id}" title="${title}">${label}</button>`;
         return html`<tr>
@@ -252,7 +273,7 @@ export const settings: View = {
       ${body()}
     </section></div>`;
   },
-  live: { nodes: nodeTable, limits: limitsTab },
+  live: { nodes: nodeTable, nodesSort: () => sortBar(nodeList()), limits: limitsTab },
   actions: {
     tab: async (el) => {
       if (!(await mayLeave())) return;

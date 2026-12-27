@@ -4,7 +4,7 @@ import { chartHolder } from "../charts";
 import { fullest, fullness, shortened, size } from "../disks";
 import { flag, html, type Html } from "../dom";
 import { hostChoice, periodChoice } from "../filters";
-import { count, isReporting, readingAge, statusPill } from "../format";
+import { badness, count, isReporting, readingAge, statusPill } from "../format";
 import { CHARTS, drawSlots, loadChart, newSlot, type Slot } from "../history";
 import { severity } from "../lookup";
 import type { HostRollup } from "../protocol.gen";
@@ -12,9 +12,12 @@ import {
   alarmList,
   amount,
   card,
+  diskList,
   diskTable,
+  driveList,
   driveTable,
   gauge,
+  gpuList,
   gpuName,
   gpuTable,
   hostLink,
@@ -22,6 +25,8 @@ import {
   temperature,
   visibleHosts,
 } from "../readings";
+import { asShown } from "../sort";
+import { headOf, ordered, sortBar, tablePlace, type Table } from "../sort-views";
 import { can, state } from "../state";
 import type { View } from "../view";
 
@@ -115,17 +120,34 @@ function kpis(): Html {
   </section>`;
 }
 
+const hostList = (): Table<HostRollup> => ({
+  id: "hosts",
+  name: "Hosts",
+  rows: visibleHosts(),
+  keyOf: (h) => String(h.id),
+  silent: (h) => !isReporting(h.status),
+  columns: [
+    { id: "host", label: "Host", by: "host", kind: "text", value: (h) => h.host },
+    { id: "status", label: "Status", by: "status", kind: "badness", value: (h) => badness(h.status) },
+    { id: "cpu", label: "CPU model", by: "CPU model", kind: "text", notOnPhone: true, value: (h) => h.cpu_model && `${h.cpu_vendor ?? ""} ${h.cpu_model}` },
+    { id: "cpu_temp", label: "CPU temperature", by: "CPU temperature", kind: "number", reading: true, value: (h) => asShown(h.cpu_temp_c, 1) },
+    { id: "cpu_use", label: "CPU use", by: "CPU use", kind: "number", reading: true, value: (h) => asShown(h.cpu_pct) },
+    { id: "memory", label: "Memory", by: "memory use", kind: "number", reading: true, value: (h) => asShown(h.mem_pct) },
+    { id: "gpus", label: "GPUs", by: "number of GPUs", kind: "count", value: (h) => h.gpu_count },
+  ],
+});
+
 function hostTable(): Html {
   if (!state.summary) return notKnown();
-  const hosts = visibleHosts();
-  if (hosts.length === 0) {
+  const table = hostList();
+  if (table.rows.length === 0) {
     return html`<div class="empty-state">No hosts yet. ${can("manage_nodes")
       ? html`<button class="btn small" data-action="addHost">Add the first one</button>`
       : "Someone who may manage nodes can add them under Settings."}</div>`;
   }
   return html`<table class="cards">
-    <thead><tr><th>Host</th><th>Status</th><th>CPU</th><th>CPU temperature</th><th>CPU use</th><th>Memory</th><th>GPUs</th></tr></thead>
-    <tbody>${hosts.map(hostRow)}</tbody>
+    <thead><tr>${table.columns.map((c) => c.id).map(headOf(table))}</tr></thead>
+    <tbody data-table="${table.id}">${ordered(table).map(hostRow)}</tbody>
   </table>`;
 }
 
@@ -177,19 +199,19 @@ export const dashboard: View = {
       <section class="panel">
         <div class="panel-header"><h2 class="panel-title">Hosts</h2>
           ${can("manage_nodes") && html`<button class="btn small" data-action="addHost">Add host</button>`}</div>
-        <div class="table-wrap" data-live="hosts"></div>
+        ${tablePlace("hosts")}
       </section>
       <section class="panel">
         <div class="panel-header"><h2 class="panel-title">GPUs</h2></div>
-        <div class="table-wrap" data-live="gpus"></div>
+        ${tablePlace("gpus")}
       </section>
       <section class="panel">
         <div class="panel-header"><h2 class="panel-title">Disks</h2></div>
-        <div class="table-wrap" data-live="disks"></div>
+        ${tablePlace("disks")}
       </section>
       <section class="panel">
         <div class="panel-header"><h2 class="panel-title">NVMe drives</h2></div>
-        <div class="table-wrap" data-live="drives"></div>
+        ${tablePlace("drives")}
       </section>
       <section class="bottom-grid">
         ${slots.map(chartPanel)}
@@ -199,9 +221,13 @@ export const dashboard: View = {
     filters,
     kpis,
     hosts: hostTable,
+    hostsSort: () => sortBar(hostList()),
     gpus: gpuTable,
+    gpusSort: () => sortBar(gpuList()),
     disks: diskTable,
+    disksSort: () => sortBar(diskList()),
     drives: driveTable,
+    drivesSort: () => sortBar(driveList()),
     alarms: () => alarmList(5),
   },
   load: async () => {

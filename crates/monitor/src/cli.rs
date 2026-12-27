@@ -2,7 +2,8 @@ use clap::{Parser, Subcommand};
 use seebeck_protocol::{
     AlertList, AuthStatus, CheckStatus, CliEnvelope, CreateUserRequest, DiskList, DoctorCheck,
     DoctorReport, FleetStatus, FleetSummary, GpuList, HostDetail, HostList, MetricHistoryResponse,
-    MonitorSettingsView, UpdateUserRequest, UserRole, UserView, parse_name, wire_definitions,
+    MonitorSettingsView, UpdateUserRequest, UserRole, UserView, parse_name, print_text, say,
+    wire_definitions,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -267,12 +268,12 @@ fn show<T: Serialize>(json: bool, data: T, text: impl FnOnce(&T) -> String) {
     }
     let text = text(&data);
     if !text.is_empty() {
-        println!("{text}");
+        say!("{text}");
     }
 }
 
 pub fn print_json(value: &impl Serialize) {
-    println!(
+    say!(
         "{}",
         serde_json::to_string_pretty(value).expect("wire types serialize")
     );
@@ -481,7 +482,7 @@ pub async fn run(cli: Cli) -> CliResult {
                 Err(e) if json => Err(CliFailure { exit: unknown, ..e }),
                 // Nagios shows only what is on stdout.
                 Err(e) => {
-                    println!("SEEBECK UNKNOWN: {}", e.message);
+                    say!("SEEBECK UNKNOWN: {}", e.message);
                     Ok(unknown)
                 }
             }
@@ -497,7 +498,7 @@ pub async fn run(cli: Cli) -> CliResult {
         }
         Command::Skill { action } => match action {
             SkillAction::Print => {
-                print!("{BUNDLED_SKILL_MD}");
+                print_text(format_args!("{BUNDLED_SKILL_MD}"));
                 Ok(0)
             }
             SkillAction::Install { target } => {

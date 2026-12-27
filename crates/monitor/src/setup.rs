@@ -1,5 +1,5 @@
 use reqwest::Url;
-use seebeck_protocol::{AccessSettings, NodeConfigUpsert, TelegramSettingsUpdate};
+use seebeck_protocol::{AccessSettings, NodeConfigUpsert, TelegramSettingsUpdate, say};
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -32,8 +32,8 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
     let interactive = !opts.non_interactive && io::stdin().is_terminal();
 
     if interactive {
-        println!("=== Seebeck Central Monitor Setup ===");
-        println!(
+        say!("=== Seebeck Central Monitor Setup ===");
+        say!(
             "(You can also edit nodes, alert limits, Telegram, email, and users anytime in the Web UI.)\n"
         );
     }
@@ -87,16 +87,14 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
         add_node(&core, spec, interactive).await?;
     }
     if interactive && opts.nodes.is_empty() {
-        println!(
-            "\nAdd monitored nodes (format: `rig-01=http://10.0.1.11:9110` or blank to finish):"
-        );
+        say!("\nAdd monitored nodes (format: `rig-01=http://10.0.1.11:9110` or blank to finish):");
         loop {
             let spec = prompt("Node", "")?;
             if spec.is_empty() {
                 break;
             }
             if let Err(e) = add_node(&core, &spec, true).await {
-                println!("  ! {e}");
+                say!("  ! {e}");
             }
         }
     }
@@ -109,11 +107,11 @@ pub async fn run_setup(opts: MonitorSetupOptions) -> Result<MonitorConfig, Strin
     configure_telegram(&core, telegram, &cfg.bind, interactive).await?;
 
     if interactive {
-        println!("\nSaved monitor config to {}", opts.config_path.display());
-        println!("SQLite database initialized at {}", cfg.db_path.display());
+        say!("\nSaved monitor config to {}", opts.config_path.display());
+        say!("SQLite database initialized at {}", cfg.db_path.display());
         if Path::new("/run/systemd/system").exists() {
-            println!("Enable and start the service:");
-            println!("  sudo systemctl enable --now seebeck-monitor.service");
+            say!("Enable and start the service:");
+            say!("  sudo systemctl enable --now seebeck-monitor.service");
         }
     }
     Ok(cfg)
@@ -165,7 +163,7 @@ async fn create_admin(
         .await
         .map_err(text)?;
     if interactive {
-        println!("  ✓ Created the admin user {username}.");
+        say!("  ✓ Created the admin user {username}.");
     }
     Ok(())
 }
@@ -221,8 +219,8 @@ async fn configure_telegram(
     merge_telegram(core, input, bind).map_err(text)?;
     if interactive && changes_messages && confirm("Send a Telegram test message now?", true)? {
         match core.test_telegram().await {
-            Ok(m) => println!("  ✓ {m}"),
-            Err(e) => println!("  ! Telegram test failed: {e}"),
+            Ok(m) => say!("  ✓ {m}"),
+            Err(e) => say!("  ! Telegram test failed: {e}"),
         }
     }
     Ok(())
@@ -295,16 +293,17 @@ async fn add_node(core: &MonitorCore, spec: &str, verbose: bool) -> Result<(), S
 
     if verbose {
         match core.probe_node_url(&entry.url).await {
-            Ok((snap, ms)) => println!(
+            Ok((snap, ms)) => say!(
                 "  ✓ Saved {} ({}), reachable in {ms}ms ({}, {} GPU(s))",
                 entry.name,
                 entry.url,
                 snap.cpu.model,
                 snap.gpus.len()
             ),
-            Err(e) => println!(
+            Err(e) => say!(
                 "  ~ Saved {} ({}), but it cannot be read yet: {e}",
-                entry.name, entry.url
+                entry.name,
+                entry.url
             ),
         }
     }
@@ -318,12 +317,14 @@ fn text(e: StorageError) -> String {
 // ---------- Prompts and secrets ----------
 
 fn prompt(label: &str, default: &str) -> Result<String, String> {
+    let mut out = io::stdout();
     if default.is_empty() {
-        print!("{label}: ");
+        write!(out, "{label}: ")
     } else {
-        print!("{label} [{default}]: ");
+        write!(out, "{label} [{default}]: ")
     }
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    .and_then(|()| out.flush())
+    .map_err(|e| e.to_string())?;
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)
@@ -353,9 +354,9 @@ pub fn prompt_new_password(label: &str) -> Result<Option<String>, String> {
             return Ok(None);
         }
         if password.chars().count() < MIN_PASSWORD_CHARS {
-            println!("  ! Use at least {MIN_PASSWORD_CHARS} characters.");
+            say!("  ! Use at least {MIN_PASSWORD_CHARS} characters.");
         } else if prompt_hidden("Repeat the password")? != password {
-            println!("  ! The passwords differ.");
+            say!("  ! The passwords differ.");
         } else {
             return Ok(Some(password));
         }
